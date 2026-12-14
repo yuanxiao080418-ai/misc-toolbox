@@ -33,6 +33,8 @@ node_modules/
 *.zip
 *.7z
 *.tar.gz
+# 例外：随包分发的便携 Python 标准库归档必须入库
+!tools/python/python312.zip
 dist/
 release/
 out/
@@ -42,3 +44,7 @@ out/
 # 首次启动由 Start.py 自动探测（环境变量 → PATH → tools/7zip）。
 # 若你本地连接过其它工具、产生了本机绝对路径且不想公开，取消下一行注释：
 # tools.conf.json
+
+# ===== 例外：随包便携 Python 的扩展模块 =====
+# *.py[cod] 会误伤 .pyd，缺了 _socket/_ssl 时 Start.py 直接起不来
+!tools/python/*.pyd

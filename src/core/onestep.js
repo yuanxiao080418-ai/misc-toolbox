@@ -337,7 +337,7 @@ DIRS["one-image"] = {
 DIRS["one-archive"] = {
   name: "压缩包一键解题",
   icon: "package",
-  desc: "ZIP 结构/伪加密 → 中央目录错位重建 → 条目解压 → 加密检测与掩码爆破 → 本机 7z（RAR/7z/固实）→ 裸流解压 → 尾部雕刻",
+  desc: "ZIP 结构/伪加密 → 中央目录错位重建 → 条目解压 → 内建 7-Zip 清单/解包（RAR·固实·AES 全格式）→ 口令小字典 → 裸流解压 → 尾部雕刻",
   accept: "zip / rar / 7z / gzip",
   steps: ({ sub }) => [
     ...(sub === "zip"
@@ -353,7 +353,24 @@ DIRS["one-archive"] = {
           },
         ]
       : [{ op: "file-identify", label: "格式识别" }]),
-    { op: "local-7z", label: "本机 7-Zip 解包", params: { only: "" } },
+    { op: "a7z-list", label: "7-Zip 清单（内建引擎）", timeout: 30000 },
+    { op: "a7z-extract", label: "7-Zip 解包（内建引擎）", params: { pwd: "", preview: 1200 }, timeout: 120000 },
+    {
+      op: "a7z-brute",
+      label: "口令小字典爆破",
+      params: {
+        dict: "0\n1\n123\n1234\n12345\n123456\n1234567\n12345678\n123456789\n1234567890\npassword\npasswd\nadmin\nroot\ntoor\nflag\nctf\nqwerty\n111111\n000000\n666666\n888888\nabc123\n1qaz2wsx\nP@ssw0rd\npassword123\nguest\ntest\ntest123\n2023\n2024\n2025\n2026\nflag{123456}\n",
+        max: 240,
+      },
+      timeout: 90000,
+      when: (c) => {
+        const l = c.textOf("a7z-list");
+        const e = c.textOf("a7z-extract");
+        const locked = /加密|口令|密码/.test(l) || /口令错误|0 字节|头部/.test(e);
+        const solved = /✔/.test(e) && !/0 字节/.test(e);
+        return locked && !solved;
+      },
+    },
     { op: "zlib-unpack", label: "裸流解压" },
     { op: "carve", label: "内嵌文件雕刻", params: { minSize: 256 } },
     { op: "strings", label: "可打印串", params: { min: 6, utf16: true, kw: "flag|ctf|pass|key", limit: 200 } },

@@ -9,6 +9,9 @@
 *.wasm binary
 *.exe binary
 *.dll binary
+*.pyd binary
+*.lib binary
+*.cat binary
 *.chm binary
 *.png binary
 *.jpg binary
@@ -19,3 +22,10 @@
 # 第三方许可与说明保持原样
 public/wasm/steghide/COPYING.txt -text
 tools/7zip/License.txt -text
+public/wasm/7z/License.txt -text
+public/wasm/7z/unRarLicense.txt -text
+
+# 便携 Python 的 _pth 是启动配置，保持原始字节；emscripten 产物同理
+tools/python/python312._pth -text
+tools/python/LICENSE.txt -text
+public/wasm/7z/7zz.es6.js -text

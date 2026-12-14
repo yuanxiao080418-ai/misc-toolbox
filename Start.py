@@ -130,11 +130,22 @@ def _probe_version(name, exe):
     return ""
 
 
+def _is_bundled(path):
+    """判断可执行文件是否随包分发（位于本目录 tools/ 下），供前端标注「内置」。"""
+    try:
+        root = os.path.realpath(ROOT)
+        real = os.path.realpath(path)
+        return os.path.commonpath([root, real]) == root and os.sep + "tools" + os.sep in real + os.sep
+    except Exception:
+        return False
+
+
 def detect_tool(name):
     """按 配置 → 环境变量 → PATH → 常见安装目录 的顺序找一个工具。"""
     if name == "python":
         return {"key": name, "label": "Python", "ok": True, "version": platform.python_version(),
-                "path": sys.executable, "source": "runtime", "connectable": False}
+                "path": sys.executable, "source": "runtime",
+                "bundled": _is_bundled(sys.executable), "connectable": False}
     out = {"key": name, "label": TOOL_LABELS.get(name, name), "ok": False, "version": "",
            "path": "", "source": "", "connectable": True}
     cands = []
@@ -158,7 +169,8 @@ def detect_tool(name):
         ver = _probe_version(name, exe)
         if ver:
             return {"key": name, "label": TOOL_LABELS.get(name, name), "ok": True,
-                    "version": ver, "path": exe, "source": source, "connectable": True}
+                    "version": ver, "path": exe, "source": source,
+                    "bundled": _is_bundled(exe), "connectable": True}
     return out
 
 

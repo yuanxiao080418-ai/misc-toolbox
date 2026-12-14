@@ -13,9 +13,10 @@
 
 | 方式 | 命令 | 说明 |
 | --- | --- | --- |
-| Windows 一键 | 双击 `Start-Windows.bat` | 自动找 `py` / `python`，找不到则用本机 `node serve.mjs`；**全程不联网** |
-| Python | `python Start.py` | 默认 8180，端口占用自动顺延；自动开浏览器；功能最全 |
-| Node | `node serve.mjs` | 零依赖内置静态服务（不是 `npx`，无需下载任何包）；7-Zip 解包等本机工具能力不可用 |
+| Windows 一键 | 双击 `Start-Windows.bat` | 优先用随包 `tools\python\python.exe`（**对方电脑不必装 Python / Node**），其次 `py` / `python`，最后 `node serve.mjs`；**全程不联网** |
+| 随包便携 Python | `tools\python\python.exe Start.py` | 3.12.10 embeddable，默认 8180，端口占用自动顺延；解压即用 |
+| 系统 Python | `python Start.py` | 与便携版等价；自动开浏览器 |
+| Node | `node serve.mjs` | 零依赖内置静态服务（不是 `npx`）；浏览器内功能（含内置 7-Zip 引擎）不受影响，只是「本机工具探测」不可用 |
 
 三个入口都只监听 `127.0.0.1`，不开放到局域网。
 
@@ -23,7 +24,18 @@
 
 ### 完全离线可用
 
-整套工具**没有任何外部依赖**：不引 CDN、不拉 Web 字体、不发任何出站请求。字体用系统字体栈，图标是内联 SVG，`zxing` 与 `steghide` 的 `.wasm` 都在 `public/wasm/` 下随包分发。拷到一台断网的机器上，只要该机器装了 Python 3 或 Node.js，双击 `Start-Windows.bat` 即可完整运行。
+整套工具**没有任何外部依赖**：不引 CDN、不拉 Web 字体、不发任何出站请求。字体用系统字体栈，图标是内联 SVG。
+
+需要运行时的部分也一并随包：
+
+| 随包内容 | 位置 | 作用 |
+| --- | --- | --- |
+| 便携 Python 3.12.10 | `tools/python/`（约 22 MB） | 启动静态服务；对方电脑**不需要装 Python** |
+| 7-Zip 命令行 | `tools/7zip/`（7z.exe + 7z.dll） | 超大包 / 需要落盘时的备用解包通道 |
+| 7-Zip WASM 引擎 | `public/wasm/7z/`（7zz.wasm，1.65 MB） | 浏览器内直接解 RAR / 7z / 固实 / ZIP-AES / bz2 / xz / zstd |
+| steghide / zxing | `public/wasm/` | 图片隐写与二维码 |
+
+拷到一台**断网且什么都没装**的 Windows 机器上，解压压缩包、双击 `Start-Windows.bat` 即可完整运行——包括 RAR 与加密压缩包。
 
 顶栏「环境」面板新增**离线自检**一节，逐项 HEAD 探测本地关键资源（主程序 / 核心模块 / zxing / steghide），全部命中会显示「断网可完整运行」。
 
@@ -63,7 +75,7 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 
 ---
 
-## 三、功能总览（174 个操作 / 23 个功能分类 + 一键解题中枢）
+## 三、功能总览（178 个操作 / 23 个功能分类 + 一键解题中枢）
 
 > 标 `*` 为需要投放文件的操作。**「脚本库 · Misc」** 页把桌面 `脚本\Misc` 目录里 39 个脚本做了完整索引：每条都能一键复制命令 / 路径，并直接跳到本工具里能力对等的操作；其中 **26 项已经内置成本工具的原生操作**（不需要 Python 与第三方库）。
 
@@ -75,7 +87,7 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 | --- | --- | --- |
 | 万能一键 `*` | 任意文件 | 认类型后自动选用下列某条链，等价于「拖进来就出结论」 |
 | 图片一键 `*` | PNG / JPEG / BMP / WebP | PNG 块 → LSB 第 0 · 1 位 → 位平面 → 通道 R-G / R^G / G-B → 二维码 → steghide → 可打印串 → 尾部雕刻（11 步） |
-| 压缩包一键 `*` | ZIP / RAR / 7z / gzip | 结构/伪加密 → 中央目录重建 → 条目解压 → **仅当确认加密才跑 6 位数字掩码爆破** → 本机 7z → 裸流解压 → 雕刻 → 字符串 |
+| 压缩包一键 `*` | ZIP / RAR / 7z / gzip | 结构/伪加密 → 中央目录重建 → 条目解压 → **内建 7-Zip 清单** → **内建 7-Zip 解包（RAR/固实/AES 全格式，无需本机装工具）** → **仅当没解出且确认加密才跑 34 条常用口令字典** → 裸流解压 → 雕刻 → 字符串 |
 | 流量一键 `*` | pcap / pcapng | 一把梭 → 主机画像 → 明文凭据 → 传输对象导出 → TLS 指纹 → DNS 隧道 → 扫描识别 → USB HID → **仅当确认为 USB 抓包才跑鼠标轨迹** → WebShell 解密（条件） → 全流量关键字 |
 | 日志一键 `*` | access / auth / JSON lines | 格式归一化 → 统计 → UA 指纹 → 上传落地外传 → 攻击链 → 认证爆破 → 时间桶 → 时间线 → JSON 聚合 |
 | 音频一键 `*` | WAV / MP3 / FLAC | 结构 → LSB 第 0 · 1 位 → 摩斯提取 → 频谱图 → 字符串 |
@@ -115,7 +127,7 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 | 分类 | 数量 | 包含操作 |
 | --- | --- | --- |
 | 文件格式 / 结构 | 11 | 魔数识别 `*`、strings（ASCII/UTF-16LE）`*`、区块熵图（binwalk 式）`*`、内嵌文件雕刻 `*`、hexview `*`、PE 头 `*`、ELF 头 `*`、PNG 尾部剥离 `*`、文件拼接（造题/复现）`*`、终端录像 ANSI 渲染（asciinema/script 重放）`*`、**SVG 隐藏内容扫描（注释 / metadata / script / 隐藏属性 / data URI / 超长 path / 零宽统计）** `*` |
-| 压缩 / 归档 | 7 | ZIP 结构/伪加密判定 `*`、伪加密一键修复 `*`、条目解压 `*`、**中央目录错位重建（套娃题 local_offset 被污染时救场）** `*`、**本机 7-Zip 解包（RAR/7z/固实包，可带口令）** `*`、RAR/7z 破解指引 `*`、**裸流解压（zlib/gzip/deflate，自动找流起点 + 递归脱壳）** `*` |
+| 压缩 / 归档 | 15 | ZIP 结构/伪加密判定 `*`、伪加密一键修复 `*`、条目解压 `*`、中央目录错位重建 `*`、**全格式清单（内置 7-Zip 引擎，RAR/RAR5、7z、ZIP、GZIP、BZ2、XZ、ZSTD、TAR、CAB、ISO、WIM…）** `*`、**全格式解包（内置 7-Zip 引擎，RAR / 固实包 / ZIP-AES-256 / ZipCrypto 都能在浏览器里解，支持口令与条目过滤）** `*`、**压缩包口令爆破（内置引擎，字典 + 掩码，命中即解出）** `*`、**口令 / 完整性校验（test，不落盘）** `*`、本机 7-Zip 解包（超大包备用通道）`*`、RAR/7z 破解指引 `*`、**裸流解压（zlib/gzip/deflate，自动找流起点 + 递归脱壳）** `*` |
 | 文档 / 办公文件 | 3 | PDF 结构与内嵌对象 `*`、Office(OOXML) 拆包 `*`、旧版 OLE 文档串提取 `*` |
 | 流量分析 | 12 | 总览/协议统计 `*`、HTTP 对象提取（可导出）`*`、TCP 流导出 `*`、DNS 提取 `*`、WebShell 特征识别 `*`、全流量 strings `*`、WebShell 流量解密（哥斯拉/冰蝎/蚁剑）`*`、**主机画像 / 会话矩阵（角色推断：服务端 / 客户端 / 扫描源）** `*`、**字节级对象导出（HTTP chunked+gzip、TFTP 块、FTP-DATA，二进制不损坏）** `*`、**TLS 指纹与证书（SNI / ALPN / JA3-MD5 / 证书 CN·SAN·有效期）** `*`、**扫描 / 爆破识别（SYN 时序、握手成功率、多源同端口）** `*`、**流量一把梭（自动分流打分 + 下一步建议）** `*` |
 | 协议 / 隧道 | 6 | ICMP 载荷/隧道 `*`、USB HID 键盘还原 `*`、**USB 鼠标轨迹还原（输出 SVG，鼠标画字题直接出图）** `*`、**明文协议凭据（FTP/SMTP/POP3/IMAP/Telnet/Redis，邮件导 .eml）** `*`、**DNS 隧道还原（子域熵 / 唯一度判定 + base32·base64·hex 自动解码）** `*`、**隐蔽信道扫描（ICMP 载荷、非标端口 ASCII、HTTP 头夹带、DNS TXT）** `*` |
@@ -130,7 +142,7 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 | --- | --- | --- |
 | 口令 / 字典 | 4 | ZIP 字典爆破（ZipCrypto，成功后自动 inflate）`*`、**ZipCrypto 掩码爆破（数字/字母 × 位数穷举，6 位数字约 0.5 秒）** `*`、hashcat/John 命令生成、字典生成器 |
 | 沙箱 / 脚本速查 | 1 | Python/Jinja/JS 沙箱绕过速查 |
-| 套路手册 | 1（+15 张卡片） | 杂项通用解题流程 + APNG 眼皮字、GIF 帧、Base64 隐写、三重编码、Base100、ZIP 套娃/伪加密、Minecraft、USB 流量、冰蝎/哥斯拉、ICMP、日志外传、Office 隐藏、LSB、音频频谱等套路 |
+| 套路手册 | 27 条 | 杂项通用解题流程 + **压缩包（RAR/7z/固实/ZIP-AES 内置引擎）**、APNG 眼皮字、GIF 帧、Base64 隐写、三重编码、Base100、ZIP 套娃/伪加密、Minecraft、USB 流量、冰蝎/哥斯拉、ICMP、日志外传、Office 隐藏、LSB、音频频谱等套路 |
 | 本地工具索引 | 50 条 | `data/tools.js`：按 Misc 目录里的本地工具整理的「工具名 / 路径 / 用途 / 要点 / 本工具替代项」 |
 | 脚本库 · Misc | 39 条 | `data/scripts.js`：桌面「脚本」目录的 Misc 脚本索引（名称 / 路径 / 解决的问题 / 运行命令 / 要点 / 本工具对应操作），一键复制命令或跳到等价操作 |
 
@@ -147,7 +159,8 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 ├─ LICENSE                  MIT（主体）+ 第三方组件许可清单
 ├─ .gitignore               忽略规则（系统垃圾 / 缓存 / 打包产物）
 ├─ .gitattributes           换行策略：仓库内 LF，`*.bat` 强制 CRLF，wasm/exe/dll 标 binary
-├─ tools/7zip/              随附 7-Zip 24.09（7z.exe + 7z.dll，约 3.7 MB；删掉则回落到 PATH / 安装目录）
+├─ tools/python/            随包便携 Python 3.12.10（python.exe + 标准库，约 22 MB；删掉则回落到系统 Python）
+├─ tools/7zip/              随附 7-Zip（7z.exe + 7z.dll；删掉则回落到 PATH / 安装目录）
 ├─ src/
 │  ├─ main.js               路由、导航、操作台、搜索、首页一把梭、拖拽分派
 │  ├─ core/
@@ -166,11 +179,12 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 │  │  ├─ buddha.js                            与佛论禅（V1 佛曰 / V2 如是我闻，含 7z + LZMA1 解码）
 │  │  ├─ miscscripts.js                       桌面脚本移植：乱码还原 / ANSI 录像 / 裸流解压 / CRC 爆破 / RGB 出图 / WebShell 解密 / 音频摩斯
 │  │  ├─ zipdeep.js                          深层 ZIP：中央目录错位重建 + ZipCrypto 掩码爆破
+│  │  ├─ archive7z.js                        内置 7-Zip WASM：全格式清单/解包/口令爆破/校验（RAR·固实·ZIP-AES）
 │  │  ├─ onestep.js                          分方向「一键解题」：链式调度已注册操作 + 判决层抽 flag/凭据 + 超时保护
 │  │  └─ wasmtools.js                          steghide WASM 封装
 │  └─ ui/app.css  ui/icons.js  ui/envPanel.js  ui/envPanel.css  ui/dropzone.js
 ├─ data/tools.js  data/kb.js  data/scripts.js   （工具索引 / 套路手册 / 脚本库）
-└─ public/wasm/{zxing,steghide}
+└─ public/wasm/{zxing,steghide,7z}           7z/ 为 7-Zip 26.00 的 7zz WASM 构建（含 License.txt / unRarLicense.txt）
 ```
 
 ---
@@ -183,7 +197,7 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 | --- | --- |
 | 运行形态 | 本地模式（Start.py 已连接）/ 服务端模式（接口不可用，给替代说明）/ 纯文件模式（file:// 警示） |
 | 浏览器 | UA、语言、逻辑核心、设备内存、视口与 DPR；能力位 WASM / SharedArrayBuffer / Worker / OffscreenCanvas |
-| 系统 / 本机工具 | 平台、主机名、运行时架构；Python / Node.js / 7-Zip / FFmpeg 的版本、实际可执行路径与状态标签（运行时 / 已连接 / 已检测 / 未连接） |
+| 系统 / 本机工具 | 平台、主机名、运行时架构；Python / Node.js / 7-Zip / FFmpeg 的版本、实际可执行路径与状态标签（**随包内置** / 运行时 / 已连接 / 已检测 / 未连接）——路径落在本目录 `tools/` 下的会被标成「随包内置」 |
 | 连接本机工具 | 每行右侧按钮：未检测到显示「连接」，自动检测到的显示「指定」，已手动连接的显示「更换」。弹窗内可手填可执行文件或安装目录，也可点「自动检测」按 环境变量 → PATH → 常见安装目录 扫描；连接时会实际运行一次取版本，成功后路径写入 `tools.conf.json` |
 | 外观 · 昼夜 | 三态等宽段控：跟随系统 / 亮色 / 暗色（跟随系统时监听系统主题变化）；顶栏不再单独放主题按钮，切换统一收在此处 |
 | 外观 · 主题配色 | 复刻参考工作台的**整套换肤**：**M3 调色板**（谷歌蓝、常青、薰衣草、暖阳、石墨）、**国风系列**（曜金 VIP、夜青瓷、紫檀、松烟、宣纸）、**Lovely 系列**（清昼浅蓝、深夜湛蓝、柔樱浅粉、庭芜绿·姜红、东方既白·鸢色、春辰·桃夭粉、挼蓝·绛纱色、林野脉冲、珊瑚警报、霓虹频谱、小小火花、深海薄荷绿、午夜蓝紫、咖棕焦糖、墨绿玫瑰），共 24 个预制色卡（双色项以斜切双色圆点表示）+ 自定义取色 + 恢复默认。切换时一次替换 `--primary` 家族与 `--bg / --surface-1..4 / --on-surface / --outline*` 全套令牌，整页底色随色相偏移；红/绿/黄语义色保持不动 |
@@ -192,16 +206,35 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 
 懒检测：面板打开时才请求 `/api/env`（1.4s 超时），关掉即停，不影响首页加载；点面板外或按 `Esc` 关闭。
 
-### 连接 7-Zip（为什么需要）
+### 压缩包：内置 7-Zip 引擎是默认路线
 
-浏览器只能解 ZIP，RAR / 7z / 固实包 / 分卷包都做不了。面板里的「连接」把本机 `7z.exe` 挂上后，`压缩 / 归档 → 本机 7-Zip 解包` 就会把包 POST 到本机的 `POST /api/7z/extract`，由 7-Zip 真实解包，再把条目清单、文本预览与文件回传：
+`压缩 / 归档` 下 4 个「内置 7-Zip」操作把 7-Zip 26.00 编译成 `7zz.wasm` 直接跑在浏览器里，**不需要本机装 7-Zip、不经过任何服务端接口**：
 
-1. 顶栏「环境」→ 7-Zip 行点「连接」（或「指定」/「更换」）；
-2. 填 `...\7z.exe`，也可只填安装目录（如 `C://Program Files\7-Zip`），或点「自动检测」；
-3. 连上后该行显示版本号与路径，标签变「已连接」；本目录自带 `tools/7zip/7z.exe`，开箱即用，无需另装；
-4. 回到 `压缩 / 归档 → 本机 7-Zip 解包`，投放压缩包、需要时填口令，运行。
+| 操作 | 能力 |
+| --- | --- |
+| 全格式清单 | `l -slt`：条目、大小、CRC、方法（`v6:128K:m0` 之类）、加密标记、固实块、分卷号 |
+| 全格式解包 | `x`：RAR / RAR5、7z、固实包、ZIP（AES-256 / ZipCrypto）、GZIP、BZIP2、XZ、ZSTD、TAR、CAB、ISO、DMG、WIM、RPM、DEB、XAR、CPIO、LZH、MSI、NSIS、VHD… 支持口令与 `-i!` 条目过滤 |
+| 口令爆破 | 字典（每行一个）+ 掩码（`?d ?l ?u ?a ?s ?h ?H`，`??` 转义问号），在 worker 内循环 `t` 验证，命中即用该口令解出内容 |
+| 口令 / 完整性校验 | `t`：不落盘，只回「完整 / 口令错 / 数据损坏」 |
 
-服务端只监听 `127.0.0.1`；解包在系统临时目录内完成，结束即删；单包上限 96 MB，单条目回传 12 MB、合计 48 MB，超出只在清单里列出不下载。路径记录在本目录的 `tools.conf.json`（可手改，删掉即恢复自动检测）。
+实现要点：wasm 与 worker 都在 `public/wasm/7z/`，模块单例复用（初始化约 10 ms）；一次口令爆破只在主线程与 worker 之间传一次包体，循环在 worker 内部完成 —— 40 MB 的包跑 240 个口令不会传 240 次；单次输出上限 256 MB、单文件 64 MB，超出只在清单里报大小。
+
+实测（CDP 驱动真实无头 Chrome，非虚拟时钟）：
+
+| 样本 | 结果 |
+| --- | --- |
+| RAR5 明文包（40 KB，含随机二进制） | 45 ms 解出 2 条目，正文 `flag{wasm_7z_ok}` |
+| RAR5 加密包（`-ma5 -p123`） | 正确口令 29 ms 解出；错误口令 code=2，0 字节占位文件被丢弃 |
+| 7z 固实 + 头部加密（`-ms=on -mhe=on -p123`） | 35 ms 解出，40 KB 二进制字节级一致 |
+| ZIP AES-256（`-mem=AES256`） | 5 ms 解出（原纯 JS 实现做不到） |
+| 口令字典爆破（4 条候选，`t` 模式） | 3 次尝试 47 ms 命中 `123` 并自动解包 |
+
+### 本机 7-Zip 通道（超大包备用）
+
+页面内存有限，几百 MB 以上的包更适合交给本机 7-Zip：`压缩 / 归档 → 本机 7-Zip 解包` 会把包 POST 到 `POST /api/7z/extract`，解包在系统临时目录完成、结束即删；单包上限 96 MB，单条目回传 12 MB、合计 48 MB。本目录自带 `tools/7zip/7z.exe`，默认已可用。
+
+若 `tools/7zip/` 被删掉，可在「环境」面板手填路径或点「自动检测」（环境变量 → PATH → 常见安装目录），结果写进 `tools.conf.json`。
+
 
 ## 六、操作台怎么用
 
@@ -320,11 +353,11 @@ register({
 | 双图操作 | 第一格已满时新文件自动进第二格 |
 | 投放区松手后遮罩残留（已修） | 投放区的 `drop` 会 `stopPropagation`，旧的冒泡阶段监听收不到事件，遮罩有概率永久停留；现改为捕获阶段无条件清除 + `dragover` 心跳看门狗（1s 无心跳自动收摊），17 项遮蔽回归全过 |
 | 真实文件闭环 | `hidden.png` → `png-chunks` 取出 tEXt `flag{png_text_chunk_hidden}`；`sample.zip` → `zip-structure` 列出 2 条目；`tone.wav` → `wav-info` 结构 + `audio-lsb` 还原 `flag{wav_lsb_ok}` |
-| 全站操作页 | 174 个页面逐页渲染 0 报错；一键解题中枢 + 12 个一键入口单独复验，标题、参数控件、首页计数（174）、侧栏徽标（12）均正确 |
+| 全站操作页 | 178 个页面逐页渲染 0 报错；一键解题中枢 + 12 个一键入口单独复验，标题、参数控件、首页计数（178）、侧栏徽标（12）均正确 |
 | ZIP 错位重建 | 拿 [SWPU2019]「你有没有好好看网课」原包（外层 7 个本地头、CD 的 local_offset 被内层污染）实测：扫出 7 头 / 识别 4 个嵌套 / 输出 3 条顶层，导出的 fixed.zip 能被标准解压器直接打开 |
 | ZipCrypto 掩码爆破 | 同一题对 `flag3.zip` 跑 6 位纯数字，**501 ms** 命中 `183792`（第 183793 个候选），解出 20713 字节 docx 且 CRC 校验通过；`show` 出「敲击码 + Base64」提示正文 |
 | JPEG 尾部 | `jpeg-info` 改为「跳过 00/0A/0D/FF 填充 + 抽可打印串」，在 606 字节填充里直接列出 `swpuctf{A2e_Y0u_Ok?}` |
-| 外部请求审计 | 遍历全站（首页 / 26 分类 / 130 操作 / 手册 / 工具索引 / 脚本库）累计 34 个本地请求，**外部请求 0**、外部主机 0 |
+| 外部请求审计 | 遍历全站（首页 / 26 分类 / 178 操作 / 手册 / 工具索引 / 脚本库）累计本地请求全部落在 127.0.0.1，**外部请求 0**、外部主机 0 |
 | 与佛论禅 · 双向互操作 | 用上游 `yufolunchan-offline/core.js` 生成的 V1「佛曰」与 V2「如是我闻」密文全部还原；本工具生成的密文上游也能解；V2 的 LZMA1 用 Python `lzma` 真实压缩流单独验证解压正确 |
 | AES 实现 | FIPS-197 三组官方向量（128/192/256）ECB 解密全部命中；CBC 往返一致 |
 | 音频摩斯 | 自造 800Hz/8kHz 的 `FLAG` 摩斯 WAV，自动测出点 100ms / 划 300ms / 12 WPM，还原出 `FLAG` |
@@ -332,19 +365,25 @@ register({
 | 脚本库页 | 39 条脚本全部列出，搜索、分组、复制命令、跳转等价操作均正常；26 项标注「已内置」 |
 | 断网复核 | 用路由拦截阻断一切非 127.0.0.1 请求后，首页与操作页仍正常渲染，0 错误 |
 | 零宽字符 · 330k 兼容 | 用原站 `unicode_steganography.js` 生成的文本/二进制/纯零宽三类密文全部还原；反向生成的密文原站也能解，双向互操作 PASS |
-| 一键解题 · 数据层 | Node 单测 15 项全过：174 个操作 / 12 个一键入口 / 无重复 id；合成 PNG 的 tEXt 解出 `flag{png_tEXt_chunk}`、合成 pcap 解出 `flag{pcap_one_step_works}` 且导出 HTTP 正文为附件、合成 nginx 日志定位到攻击 IP `9.9.9.9`、Base64 与零宽两种密文各解出 `flag{text_one_step_ok}`、空输入给提示不报错、未知二进制仍出报告 |
+| 一键解题 · 数据层 | Node 单测全过：178 个操作 / 12 个一键入口 / 无重复 id；合成 PNG 的 tEXt 解出 `flag{png_tEXt_chunk}`、合成 pcap 解出 `flag{pcap_one_step_works}` 且导出 HTTP 正文为附件、合成 nginx 日志定位到攻击 IP `9.9.9.9`、Base64 与零宽两种密文各解出 `flag{text_one_step_ok}`、空输入给提示不报错、未知二进制仍出报告 |
 | 一键解题 · 浏览器实测 | CDP 驱动真实无头 Chrome（非虚拟时钟）：图片链 11 步 **194 ms 全完成 0 失败**（LSB 抽出 1536 字节、位平面与三组通道运算各出图、barcode 1000 ms 判「未识别到码」、steghide 8 口令 72 ms 走完）；中枢页 10 张方向卡 + 拖入 PNG 自动跳 `#/op/one-image` 并自动开跑；操作页拖入日志自动执行 9 步；两处 **console 错误 0** |
 | 一键解题 · 误判修复 | 以太网 pcap 曾被 USB HID 键盘当成按键（把 IP 头按 8 字节模板碰运气），现仅 249/220 链路才解析，普通 pcap 明确提示「以太网 pcap 里没有 HID 报告」 |
 | 一键解题 · 超时保护 | 单步 15 s 上限：某一步卡住（大图逐像素、WASM 未就绪）标记「超时」并继续下一步，不拖死整条链 |
 | 零宽字符 · 自动探测 | 330k 默认、ZWSP4、2 字符集、自定义顺序（全排列兜底）四类字符集均正确识别；普通文本不误报；18 项算法用例 + 10 项 UI 端到端用例全过 |
 | Node 备用服务 | `node serve.mjs` 正常应答；`.wasm` 下发 `application/wasm`；`/api/health` 200；目录穿越返回 404 |
 | file:// 直接打开 | 显示「需要用本地服务打开」说明卡，给出 `Start-Windows.bat` / `py Start.py` / `node serve.mjs` 三条路径，而非空白页 |
-| 离线自检面板 | 4 项本地资源全部「本地就绪」，结论「全部 4 项本地资源就位，断网可完整运行」 |
+| 离线自检面板 | 5 项本地资源全部「本地就绪」，结论「全部 4 项本地资源就位，断网可完整运行」 |
 | ZigZag 重排 | 8×8 / 6×4 / 1×5 / 5×1 / 21×21 五种尺寸：索引序列均为完整排列，打散→还原严格互逆（10 项断言） |
 | SVG 扫描 + 零宽 5 字符集 | 21 项单测全过：注释密码 / metadata / 隐藏 text / data URI 头字节 / 超长 path 均命中；nsw5、nsw5b、t3、t3b 四种字符集往返一致，且不指定字符集时自动探测也能选中 nsw5 |
 | 流量取证（合成 pcap） | 手工构造 36 包 pcap（HTTP/PNG、FTP、TLS ClientHello、6 条 DNS、ICMP 明文、25 端口 SYN 扫描）：主机画像正确断出「服务端(HTTP/FTP/HTTPS)」与「扫描源」，TLS 取到 SNI `flag.example.com`，HTTP 正文按字节导出 16 字节 PNG 且首字节 `89 50 4E 47` 未损坏，FTP 取到 `admin / s3cret`，扫描识别命中 `10.9.9.9` |
 | 流量取证（USB） | 自造 USBPcap 帧（链路 249，27 字节头 + 4 字节 HID 报告）：鼠标轨迹输出 SVG；以太网 pcap 喂给鼠标操作时明确提示「不是 USBPcap」而不是误判 |
 | 日志分析 | 8 行 nginx 日志（含 sqlmap UA、union select、cmd=whoami、dirsearch 404、两次 upload、csrf 外传）：攻击链自动聚焦 `9.9.9.9`，阶段分为 侦察 1 / 利用 1 / 落地 3；SSH 认证日志 6 次失败后成功 → 正确判定「爆破成功嫌疑」 |
+| 内置 7-Zip 引擎（浏览器实测） | CDP 真实无头 Chrome：RAR5 明文 45 ms 解出 `flag{wasm_7z_ok}`；7z 固实 + 头部加密（口令 `123`）35 ms 解出且 40 KB 二进制字节级一致；ZIP AES-256（`-mem=AES256`）5 ms 解出；清单页正确报出 `Type=Rar5`、`Method=v6:128K:m0`、`Physical Size=40238`；**console 错误 0** |
+| 内置 7-Zip 引擎（口令链路） | 字典爆破 4 条候选：`t` 模式 3 次尝试 47 ms 命中 `123` 并自动解包出内容；错误口令被判 `code=2` 且不把 0 字节占位当成果；头部加密包（`-mhe=on`）被识别为「归档头部已加密，必须先给口令」而不是笼统的「退出码 -1」 |
+| 一键链 · 压缩包（加密 7z） | 拖入 `-mhe=on` 固实包：7 步**全完成**，第 2 步清单报「头部已加密」，第 3 步解包报口令错，第 4 步内置引擎字典爆破命中并解出 `flag{wasm_7z_ok}`，全程 84 ms |
+| 一键链 · 压缩包（RAR） | 拖入 RAR5：中枢自动跳 `#/op/one-archive` 并开跑，7 步 6 完成（爆破按条件跳过），第 3 步内置 7-Zip 解包直接命中 flag |
+| 便携 Python | 用 `tools/python/python.exe Start.py 8301` 启动：`/api/env` 返回 `3.12.10`、`sevenzip` 探测命中 `tools\7zip\7z.exe` 并标记 `bundled=true`；对方电脑未装 Python 也能起服务 |
+| `Start-Windows.bat` 优先级 | 存在 `tools\python\python.exe` 时直接用它；删掉后依次回落 `py` → `python` → `node serve.mjs`，最后才提示安装 |
 | 编码移植（真值比对） | 社核：上游 V8 生成的密文能直接解出 `flag{test}`；八卦：上游 `☱☴☶☱☵☴☱☴☱☱☴☷` → `flag`；盲文：`⠋⠇⠁⠛` → `flag`；Base45：`flag{test}` → `U.C5ECERF6$CVWE`（与上游逐字符一致） |
 | 编码互逆 | 社核 / 八卦 / 盲文 / Base45 / Z85（含规范向量字节→`HelloWorld`）/ BWT（5 组含中文与空串）/ NATO / 金甲虫 / ROT 全家族 往返一致，共 49 项断言全过 |
 
@@ -359,6 +398,8 @@ register({
 | `public/wasm/steghide/` | steghide 0.5.1（WASM 构建） | GPL-2.0，全文见 `COPYING.txt` |
 | `public/wasm/zxing/` | zxing-wasm（二维码） | MIT，全文见 `LICENSE` |
 | `tools/7zip/` | 7-Zip 命令行与动态库 | LGPL-2.1（含 unRAR 限制），全文见 `License.txt` |
+| `public/wasm/7z/` | 7-Zip 26.00 的 7zz WASM 构建 | LGPL-2.1 + unRAR 限制，见 `License.txt` / `unRarLicense.txt` |
+| `tools/python/` | Python 3.12.10 embeddable | PSF License，见 `LICENSE.txt` |
 
 由于分发物内含 GPL-2.0 组件，整体再分发时应按 GPL-2.0 兼容方式处理；若只取 `src/` 与 `data/` 二次开发，可按 MIT 使用。
 

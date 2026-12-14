@@ -27,6 +27,7 @@ import "./core/qr.js";
 import "./core/audio.js";
 import "./core/filefmt.js";
 import "./core/archive.js";
+import "./core/archive7z.js";
 import "./core/document.js";
 import "./core/traffic.js";
 import "./core/traffic2.js";

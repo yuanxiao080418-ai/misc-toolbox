@@ -382,6 +382,7 @@ const OFFLINE_ASSETS = [
   ["核心模块", "src/core/dropfile.js"],
   ["zxing 扫码", "public/wasm/zxing/reader/zxing_reader.wasm"],
   ["steghide", "public/wasm/steghide/steghide.wasm"],
+  ["7-Zip 引擎", "public/wasm/7z/7zz.wasm"],
 ];
 
 function renderOfflineSection() {
@@ -489,8 +490,9 @@ function renderLocalSection(env) {
 function renderToolRow(key, t) {
   const row = el("div", { class: "env-tool-row" + (t.ok ? "" : " miss"), "data-tool": key });
   const tagText = !t.ok ? "未连接"
-    : t.source === "runtime" ? "运行时"
-      : t.source === "config" ? "已连接" : "已检测";
+    : t.bundled ? "随包内置"
+      : t.source === "runtime" ? "运行时"
+        : t.source === "config" ? "已连接" : "已检测";
   const btnText = !t.ok ? "连接" : t.source === "config" ? "更换" : "指定";
   row.append(el("div", { class: "env-tool-main" },
     el("div", { class: "env-tool-head" },

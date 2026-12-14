@@ -204,6 +204,31 @@ register({
 });
 
 /* ---------------- 内嵌签名雕刻 ---------------- */
+/* 只认魔数会在内存镜像里刷出成百上千个假头：每个类型补一个结构自检。
+ * 返回 false 的命中一律丢弃，避免把几十 MB 随机字节切成「png」。 */
+const be32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+const le16 = (b, o) => b[o] | (b[o + 1] << 8);
+
+const CARVE_CHECK = {
+  // PNG：紧跟 12 字节必须是 IHDR，且宽高在合理区间
+  png: (b, o) => b[o + 12] === 0x49 && b[o + 13] === 0x48 && b[o + 14] === 0x44 && b[o + 15] === 0x52 &&
+    be32(b, o + 16) > 0 && be32(b, o + 16) <= 30000 && be32(b, o + 20) > 0 && be32(b, o + 20) <= 30000,
+  // GIF：GIF87a / GIF89a + 宽高非零
+  gif: (b, o) => b[o + 3] === 0x38 && (b[o + 4] === 0x37 || b[o + 4] === 0x39) && b[o + 5] === 0x61 &&
+    le16(b, o + 6) > 0 && le16(b, o + 8) > 0,
+  // JPEG：FFD8FF 后紧跟的是段标记（DQT/DHT/SOF/APPn）
+  jpg: (b, o) => b[o + 3] >= 0xc0 && b[o + 3] <= 0xfe,
+  // ZIP：压缩方法合法 + 文件名长度合理
+  zip: (b, o) => {
+    const m = le16(b, o + 8), nl = le16(b, o + 26);
+    return nl > 0 && nl <= 255 && [0, 8, 9, 12, 14, 93, 95, 98, 99].includes(m);
+  },
+  rar: (b, o) => b[o + 6] === 0x00 || b[o + 6] === 0x01,
+  gzip: (b, o) => b[o + 3] === 0x00 || b[o + 3] === 0x08,
+  wav: (b, o) => b[o + 8] === 0x57 && b[o + 9] === 0x41 && b[o + 10] === 0x56 && b[o + 11] === 0x45,
+  pdf: (b, o) => b[o + 4] === 0x2d && b[o + 5] >= 0x31 && b[o + 5] <= 0x32,
+};
+
 const CARVE_SIGS = [
   { name: "png", sig: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], end: [0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82] },
   { name: "jpg", sig: [0xff, 0xd8, 0xff], end: [0xff, 0xd9] },
@@ -234,8 +259,9 @@ register({
     for (const t of CARVE_SIGS) {
       if (allow && !allow.includes(t.name)) continue;
       let idx = 0;
+      const chk = CARVE_CHECK[t.name];
       while ((idx = indexOfSeq(bytes, t.sig, idx)) >= 0) {
-        hits.push({ type: t.name, off: idx });
+        if (!chk || chk(bytes, idx)) hits.push({ type: t.name, off: idx });
         idx += t.sig.length;
       }
     }
@@ -243,6 +269,7 @@ register({
     // 计算每个 hit 的范围：到下一个 hit 或按结束标记
     const files = [];
     const rows = [];
+    let unclosed = 0;
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i];
       if (i === 0 && h.off === 0) { rows.push(`0x000000  ${h.type}（就是文件本身）`); continue; }
@@ -250,8 +277,10 @@ register({
       let end = nextOff;
       const sigDef = CARVE_SIGS.find((s) => s.name === h.type);
       if (sigDef && sigDef.end) {
-        const e = indexOfSeq(bytes, sigDef.end, h.off + sigDef.sig.length);
+        const upper = Math.min(bytes.length, h.off + 32 * 1024 * 1024);
+        const e = indexOfSeq(bytes.subarray(0, upper), sigDef.end, h.off + sigDef.sig.length);
         if (e >= 0 && e < nextOff) end = e + sigDef.end.length;
+        else { unclosed++; continue; }   // 32 MB 内没有结束标记 → 假头，丢弃
       }
       const size = end - h.off;
       if (size < (Number(p.minSize) || 256)) continue;
@@ -259,8 +288,19 @@ register({
       rows.push(`0x${h.off.toString(16).padStart(6, "0")}  ${h.type.padEnd(5)} ${fmtSize(size)}`);
       files.push({ name: `carved_${h.off.toString(16)}.${h.type}`, mime: "application/octet-stream", bytes: part });
     }
-    if (!rows.length) return { text: "未扫描到内嵌文件头。可试「区块熵图」看是否有高熵段。" };
-    return { text: `扫描到 ${files.length} 个可导出内嵌文件：\n\n` + rows.join("\n") + "\n\n已生成下载项；抠出来后用「文件类型识别」逐个看。", files };
+    if (!rows.length) {
+      return {
+        text: "未扫描到结构有效的内嵌文件头。" +
+          (unclosed ? `（另有 ${unclosed} 处魔数命中但 32 MB 内没有结束标记，判为随机数据里的假头，已丢弃）` : "") +
+          "\n可改「类型过滤」扩大范围，或先用「区块熵图」看有没有高熵段。",
+      };
+    }
+    return {
+      text: `扫描到 ${files.length} 个可导出内嵌文件：\n\n` + rows.join("\n") +
+        (unclosed ? `\n\n（丢弃 ${unclosed} 处只有魔数、没有结束标记的假头）` : "") +
+        "\n\n已生成下载项；抠出来后用「文件类型识别」逐个看。",
+      files,
+    };
   },
 });
 

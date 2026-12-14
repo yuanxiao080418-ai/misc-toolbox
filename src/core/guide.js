@@ -68,16 +68,34 @@ register({
   runFile: async (bytes, p) => {
     const limit = Math.min(bytes.length, (Number(p.limit) || 512) * 1048576);
     const slice = bytes.subarray(0, limit);
-    let cur = "", out = [];
     const re = (() => { try { return new RegExp(p.kw, "i"); } catch { return null; } })();
     const min = Number(p.min) || 6;
+    /* 高价值模式不参与配额：镜像里 DLL 导出名几千条，早先「攒够 5000 条就停」会把
+     * 尾部几百 MB 的私钥/flag 全漏掉。这里对它们单独留档，且永不中断扫描。 */
+    const HIGH = /flag\{|ctf\{|---[- ]?BEGIN [A-Z ]{0,20}PRIVATE KEY|ssh-(?:rsa|dss|ed25519)|PuTTY-User-Key-File/i;
+    const CAP = Number(p.max) || 4000;
+    const hi = [], out = [];
+    const seen = new Set();
+    let cur = "";
+    const push = (s) => {
+      if (s.length < min) return;
+      if (HIGH.test(s)) { if (hi.length < 200 && !hi.includes(s)) hi.push(s); return; }
+      if (!re || re.test(s)) {
+        if (out.length < CAP && !seen.has(s)) { seen.add(s); out.push(s); }
+      }
+    };
     for (let i = 0; i < slice.length; i++) {
       const b = slice[i];
-      if (b >= 32 && b < 127) cur += String.fromCharCode(b);
-      else { if (cur.length >= min && (!re || re.test(cur))) out.push(cur); cur = ""; if (out.length > 5000) break; }
+      if (b >= 32 && b < 127) {
+        cur += String.fromCharCode(b);
+        if (cur.length >= 512) { push(cur); cur = ""; }   // 超长可打印区截断，防止一条串吃满内存
+      } else { push(cur); cur = ""; }
     }
-    const uniq = [...new Set(out)];
-    return { text: `扫描 ${fmtSize(slice.length)}，命中 ${uniq.length} 条（去重，最多 300）\n\n` + uniq.slice(0, 300).join("\n") };
+    push(cur);
+    const lines = [];
+    if (hi.length) lines.push(`【高价值命中 ${hi.length} 条】`, ...hi.map((s) => "  " + s), "");
+    lines.push(`【其它命中 ${out.length} 条（按出现顺序，上限 ${CAP}）】`, ...out.slice(0, 300));
+    return { text: `扫描 ${fmtSize(slice.length)}，高价值 ${hi.length} 条 / 其它 ${out.length} 条\n\n` + lines.join("\n") };
   },
 });
 

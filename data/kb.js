@@ -3,6 +3,21 @@
  */
 export const KB = [
   {
+    id: "mem-first-three-minutes",
+    title: "内存镜像：先用字符串定位，再决定要不要跑 Volatility",
+    tag: "内存取证",
+    scene: "附件是几百 MB 的 .raw / .mem / .dmp。上来就跑 vol windows.pslist 往往缺 symbols，卡半天还没结论。",
+    steps: [
+      "先「格式识别」：无头纯物理内存、LiME、PAGEDUMP、hiberfil、vmem 的用法完全不同；判错格式后面全白干。",
+      "再「镜像字符串快筛」，只填最值钱的正则：flag\\{|ctf\\{|BEGIN [A-Z ]*PRIVATE KEY|password|pwd=|ssh-rsa。高价值命中会单独置顶，不会被几千条 DLL 导出名挤掉。",
+      "命中私钥头就按偏移把整段 PEM 捞出来（本工具「雕刻」或直接按偏移切），注意内存里的换行常是 CRLF，**OpenSSH 解析 CRLF 的 PEM 会报 unsupported，先转成 LF**。",
+      "接着「内嵌文件雕刻」找 png/jpg/zip：截图、下载的压缩包、桌面文件缓存都在这里。魔数会骗人，必须看结构自检后的结果。",
+      "最后才上 Volatility：pslist / cmdline / netscan / filescan / dumpfiles；XP 老镜像用 profile=WinXPSP2x86 / WinXPSP3x86。",
+    ],
+    ops: ["mem-image-identify", "mem-strings-triage", "carve", "file-identify", "strings"],
+    pitfall: "三个坑：① 只搜明文 flag，漏掉 UTF-16LE、ROT13、Base64 三种常见排布（XP 的 UserAssist 本来就用 ROT13 存文件名，看到 QhzcVg.rkr 要想到 DumpIt.exe）；② 相信「魔数命中」就导出几十 MB 假文件；③ 把 CRLF 的 PEM 直接喂给 ssh-keygen，报错后误判密钥已损坏。",
+  },
+  {
     id: "archive-builtin-7z",
     title: "压缩包：RAR / 7z / 固实 / ZIP-AES —— 不必装任何工具",
     tag: "压缩包",

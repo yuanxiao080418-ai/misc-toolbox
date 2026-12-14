@@ -142,7 +142,7 @@ Pages 上会降级的能力（页面正常打开，仅对应行显示「未连�
 | --- | --- | --- |
 | 口令 / 字典 | 4 | ZIP 字典爆破（ZipCrypto，成功后自动 inflate）`*`、**ZipCrypto 掩码爆破（数字/字母 × 位数穷举，6 位数字约 0.5 秒）** `*`、hashcat/John 命令生成、字典生成器 |
 | 沙箱 / 脚本速查 | 1 | Python/Jinja/JS 沙箱绕过速查 |
-| 套路手册 | 27 条 | 杂项通用解题流程 + **压缩包（RAR/7z/固实/ZIP-AES 内置引擎）**、APNG 眼皮字、GIF 帧、Base64 隐写、三重编码、Base100、ZIP 套娃/伪加密、Minecraft、USB 流量、冰蝎/哥斯拉、ICMP、日志外传、Office 隐藏、LSB、音频频谱等套路 |
+| 套路手册 | 28 条 | 杂项通用解题流程 + **压缩包（RAR/7z/固实/ZIP-AES 内置引擎）**、APNG 眼皮字、GIF 帧、Base64 隐写、三重编码、Base100、ZIP 套娃/伪加密、Minecraft、USB 流量、冰蝎/哥斯拉、ICMP、日志外传、Office 隐藏、LSB、音频频谱等套路 |
 | 本地工具索引 | 50 条 | `data/tools.js`：按 Misc 目录里的本地工具整理的「工具名 / 路径 / 用途 / 要点 / 本工具替代项」 |
 | 脚本库 · Misc | 39 条 | `data/scripts.js`：桌面「脚本」目录的 Misc 脚本索引（名称 / 路径 / 解决的问题 / 运行命令 / 要点 / 本工具对应操作），一键复制命令或跳到等价操作 |
 
@@ -378,6 +378,7 @@ register({
 | 流量取证（合成 pcap） | 手工构造 36 包 pcap（HTTP/PNG、FTP、TLS ClientHello、6 条 DNS、ICMP 明文、25 端口 SYN 扫描）：主机画像正确断出「服务端(HTTP/FTP/HTTPS)」与「扫描源」，TLS 取到 SNI `flag.example.com`，HTTP 正文按字节导出 16 字节 PNG 且首字节 `89 50 4E 47` 未损坏，FTP 取到 `admin / s3cret`，扫描识别命中 `10.9.9.9` |
 | 流量取证（USB） | 自造 USBPcap 帧（链路 249，27 字节头 + 4 字节 HID 报告）：鼠标轨迹输出 SVG；以太网 pcap 喂给鼠标操作时明确提示「不是 USBPcap」而不是误判 |
 | 日志分析 | 8 行 nginx 日志（含 sqlmap UA、union select、cmd=whoami、dirsearch 404、两次 upload、csrf 外传）：攻击链自动聚焦 `9.9.9.9`，阶段分为 侦察 1 / 利用 1 / 落地 3；SSH 认证日志 6 次失败后成功 → 正确判定「爆破成功嫌疑」 |
+| 内存镜像（512 MB 真镜像实测） | Windows XP 512 MiB 物理内存 dump：格式识别判 `raw`；字符串快筛在 1.4 s 内把 `-----BEGIN OPENSSH PRIVATE KEY-----` 置顶；按偏移取出的 2646 B PEM 经 `ssh-keygen` 验签成功 → RSA-3072 `SHA256:A2KfehmpDjmigUdgE8McVtxp1lzRWtx3ShR7aXVX6b0`；雕刻从 4 处魔数命中里只留下 1 个真 GIF（1047 B / 11 帧），丢弃 206 MiB 假 PNG |
 | 内置 7-Zip 引擎（浏览器实测） | CDP 真实无头 Chrome：RAR5 明文 45 ms 解出 `flag{wasm_7z_ok}`；7z 固实 + 头部加密（口令 `123`）35 ms 解出且 40 KB 二进制字节级一致；ZIP AES-256（`-mem=AES256`）5 ms 解出；清单页正确报出 `Type=Rar5`、`Method=v6:128K:m0`、`Physical Size=40238`；**console 错误 0** |
 | 内置 7-Zip 引擎（口令链路） | 字典爆破 4 条候选：`t` 模式 3 次尝试 47 ms 命中 `123` 并自动解包出内容；错误口令被判 `code=2` 且不把 0 字节占位当成果；头部加密包（`-mhe=on`）被识别为「归档头部已加密，必须先给口令」而不是笼统的「退出码 -1」 |
 | 一键链 · 压缩包（加密 7z） | 拖入 `-mhe=on` 固实包：7 步**全完成**，第 2 步清单报「头部已加密」，第 3 步解包报口令错，第 4 步内置引擎字典爆破命中并解出 `flag{wasm_7z_ok}`，全程 84 ms |

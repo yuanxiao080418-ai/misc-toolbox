@@ -1,0 +1,44 @@
+# ===== 系统 / 编辑器垃圾 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.idea/
+.vscode/
+
+# ===== 运行时临时文件 =====
+*.tmp
+*.temp
+*.log
+*.bak
+.tmp/
+.pack/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# ===== Node =====
+node_modules/
+.npm/
+.pnpm-store/
+.cache/
+
+# ===== 打包产物 =====
+*.zip
+*.7z
+*.tar.gz
+dist/
+release/
+out/
+
+# ===== 本机工具配置 =====
+# tools.conf.json 只保存 7-Zip 路径，仓库内版本为 {"sevenzip": ""}，
+# 首次启动由 Start.py 自动探测（环境变量 → PATH → tools/7zip）。
+# 若你本地连接过其它工具、产生了本机绝对路径且不想公开，取消下一行注释：
+# tools.conf.json

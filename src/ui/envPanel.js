@@ -5,7 +5,7 @@
  *   · 点开才检测（懒检测），关掉即止；
  *   · 纯静态 → 服务端模式；Start.py 在线 → 可读取本机工具版本；
  *   · 面板顶部固定声明「以下信息仅本地显示、绝不外发」；
- *   · 外观区：昼夜三态（跟随系统 / 浅色 / 深色）、分组调色板（24 套，切换时整套换肤）、动效开关；
+ *   · 外观区：界面风格模板（4 套，整套版式切换）、昼夜三态（跟随系统 / 浅色 / 深色）、分组调色板（24 套，切换时整套换肤）、动效开关；
  *   · 底部危险区：一键重置（二次确认 → 清 Cookie/缓存/本地数据 → 强制刷新）。
  *
  * 与 main.js 的耦合只走 window 钩子（__ebmiscTheme / __ebmiscToast），不反向 import。
@@ -14,10 +14,72 @@ import { icon } from "./icons.js";
 
 const LS = {
   theme: "ebmisc.theme",
+  style: "ebmisc.style",
   accent: "ebmisc.accent",
   motion: "ebmisc.motion",
   accentStyleId: "ebmisc-accent-vars",
 };
+
+/* ---------------- 界面风格模板（格式与版式，不只是配色） ---------------- */
+export const STYLE_OPTIONS = [
+  {
+    id: "ir", code: "04", label: "应急响应证据链", sub: "炭黑 · 红 / 青绿",
+    desc: "工单式操作台 + 证据链表 + 案卷编号，等宽编号密集标注", theme: "dark",
+    swatch: ["#0f1113", "#ff4d4f", "#35c48a", "#ffb020"],
+  },
+  {
+    id: "soc", code: "01", label: "SOC 作战室", sub: "深海蓝 · 青信号",
+    desc: "网格态势底纹 + 青色扫描线选中 + 分段式面板标题", theme: "dark",
+    swatch: ["#08111a", "#29d3e6", "#3ddc97", "#ffd166"],
+  },
+  {
+    id: "kali", code: "02", label: "终端 Kali · Tmux", sub: "紫黑 · 荧光多色",
+    desc: "全等宽终端排版 + tmux 窗口栏色块 + 扫描线底纹", theme: "dark",
+    swatch: ["#0b0a12", "#c792ea", "#7ee787", "#ffd580"],
+  },
+  {
+    id: "analyst", code: "03", label: "专业工具三窗格", sub: "冷灰 · 橙色强调",
+    desc: "桌面工具质感：细边直角、深色菜单栏与状态栏、面板标题栏", theme: "light",
+    swatch: ["#eef0f3", "#f97316", "#2563eb", "#2b323d"],
+  },
+];
+const STYLE_IDS = STYLE_OPTIONS.map((s) => s.id);
+const styleById = (id) => STYLE_OPTIONS.find((s) => s.id === id) || null;
+
+function currentStyle() {
+  try {
+    const s = localStorage.getItem(LS.style);
+    return STYLE_IDS.includes(s) ? s : "ir";
+  } catch { return "ir"; }
+}
+function paintStyle(id) {
+  const opt = styleById(id) || STYLE_OPTIONS[0];
+  document.documentElement.dataset.style = opt.id;
+  try { localStorage.setItem(LS.style, opt.id); } catch { /* 隐私模式忽略 */ }
+  return opt;
+}
+/** 切换界面风格：写 data-style + 持久化；默认同时切到该模板的签名昼夜主题。
+ *  先清掉「主题配色」覆盖层（恢复模板签名配色），之后仍可再手动叠一层换肤。 */
+function applyStyle(id, { theme = true } = {}) {
+  const opt = paintStyle(id);
+  resetAccent();
+  document.querySelectorAll(".env-accent-card").forEach((c) => {
+    const on = !!c.dataset.seed && normHex(c.dataset.seed) === normHex(DEFAULT_SEED);
+    c.classList.toggle("selected", on);
+    if (c.tagName === "BUTTON") c.setAttribute("aria-pressed", String(on));
+  });
+  const custom = document.querySelector(".env-accent-custom");
+  if (custom) custom.value = DEFAULT_SEED;
+  if (theme && opt.theme && window.__ebmiscTheme?.set) {
+    window.__ebmiscTheme.set(opt.theme);
+    document.querySelectorAll(".env-theme-toggle [data-pref]").forEach((b) => {
+      const on = b.dataset.pref === opt.theme;
+      b.classList.toggle("selected", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+  return opt;
+}
 
 /* ---------------- 轻量 DOM 工具 ---------------- */
 function el(tag, attrs = {}, ...children) {
@@ -196,6 +258,8 @@ function applyMotion(reduced) {
 
 /* 启动即应用已保存的外观（避免刷新闪一下默认色） */
 (function bootAppearance() {
+  const st = currentStyle();
+  document.documentElement.dataset.style = st;
   const seed = currentAccent();
   if (seed) applyAccent(seed);
   let motion = null;
@@ -207,6 +271,164 @@ function applyMotion(reduced) {
     document.documentElement.classList.add("reduce-motion");
   }
 })();
+
+/* ---------------- 外观偏好保存（ui.conf.json，经本机服务读写） ----------------
+   为什么要有这层：style / theme / accent / motion 原本只写 localStorage，而 localStorage 跟
+   协议 + 端口绑定。换端口（Start.py 端口被占会顺延）或换浏览器打开，就会回到默认风格。
+   现在每次切换都会 POST /api/prefs 写到项目根目录的 ui.conf.json，启动时再读回来。 */
+let _prefSync = { state: "idle", at: "", backend: null, error: "" };
+let _prefSeq = 0;
+let _prefTimer = null;
+
+function collectPrefs() {
+  const style = document.documentElement.dataset.style || currentStyle();
+  let theme = "dark";
+  try { theme = window.__ebmiscTheme?.get?.() || localStorage.getItem(LS.theme) || "dark"; } catch { /* 忽略 */ }
+  let accent = "";
+  try { accent = localStorage.getItem(LS.accent) || ""; } catch { /* 忽略 */ }
+  let motion = "0";
+  try { motion = localStorage.getItem(LS.motion) === "1" ? "1" : "0"; } catch { /* 忽略 */ }
+  return { style, theme, accent, motion };
+}
+function fmtPrefTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function paintPrefsStatus() {
+  const node = _panel?.querySelector("#envPrefsStatus");
+  if (!node) return;
+  node.classList.remove("is-saved", "is-local", "is-saving");
+  if (_prefSync.state === "saving") {
+    node.classList.add("is-saving");
+    node.textContent = "正在保存到本机…";
+  } else if (_prefSync.state === "saved") {
+    node.classList.add("is-saved");
+    const t = fmtPrefTime(_prefSync.at);
+    node.textContent = `已保存到本机 ui.conf.json${t ? `（${t}）` : ""} · 重开工作台自动恢复`;
+  } else if (_prefSync.state === "local") {
+    node.classList.add("is-local");
+    node.textContent = _prefSync.backend === false
+      ? "未连上本机服务：外观只保存在当前浏览器"
+      : `保存失败：${_prefSync.error || "仅当前浏览器有效"}`;
+  } else {
+    node.textContent = "尚未保存外观（切换即自动保存）";
+  }
+}
+async function savePrefs({ toast = false, silent = false } = {}) {
+  const prefs = collectPrefs();
+  const seq = ++_prefSeq;
+  _prefSync.state = "saving";
+  if (!silent) paintPrefsStatus();
+  try {
+    const r = await fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prefs }),
+    });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data || !data.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+    if (seq !== _prefSeq) return data;
+    _prefSync = { state: "saved", at: data.savedAt || new Date().toISOString(), backend: true, error: "" };
+    paintPrefsStatus();
+    if (toast) window.__ebmiscToast?.(`外观设置已保存到本机（${fmtPrefTime(_prefSync.at)}）`);
+    return data;
+  } catch (e) {
+    if (seq !== _prefSeq) return null;
+    _prefSync = { state: "local", at: "", backend: false, error: String((e && e.message) || e) };
+    paintPrefsStatus();
+    if (toast) window.__ebmiscToast?.("未连上本机服务：外观只保存在当前浏览器");
+    return null;
+  }
+}
+function schedulePrefsSave(delay = 220) {
+  clearTimeout(_prefTimer);
+  _prefTimer = setTimeout(() => { _prefTimer = null; savePrefs(); }, delay);
+}
+/** 服务端偏好恢复后，把已打开面板里的选中态同步（风格卡片 / 昼夜按钮） */
+function syncAppearanceMarks() {
+  const st = document.documentElement.dataset.style || currentStyle();
+  _panel?.querySelectorAll(".env-style-card").forEach((c) => {
+    const on = c.dataset.styleId === st;
+    c.classList.toggle("selected", on);
+    c.setAttribute("aria-pressed", String(on));
+  });
+  const theme = window.__ebmiscTheme?.get?.() || "dark";
+  _panel?.querySelectorAll(".env-theme-toggle [data-pref]").forEach((b) => {
+    const on = b.dataset.pref === theme;
+    b.classList.toggle("selected", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+let _prefRestoreStarted = false;
+/** 启动时从本机服务读回外观偏好（换端口 / 换浏览器也能恢复）；纯静态托管失败则退回 localStorage。
+ *  main.js 的 boot() 会 await 本函数：外观恢复完成后才首次渲染页面，不会先闪默认模板再跳变。 */
+async function restorePrefs() {
+  if (_prefRestoreStarted) return null;
+  _prefRestoreStarted = true;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1200);
+  try {
+    const r = await fetch("/api/prefs", { headers: { Accept: "application/json" }, cache: "no-store", signal: ctrl.signal });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data || !data.ok) throw new Error("no prefs api");
+    const p = data.prefs && typeof data.prefs === "object" ? data.prefs : {};
+    const hasAny = !!(p.style || p.theme || typeof p.accent === "string" || p.motion === "0" || p.motion === "1");
+    if (p.style && STYLE_IDS.includes(p.style)) {
+      document.documentElement.dataset.style = p.style;
+      try { localStorage.setItem(LS.style, p.style); } catch { /* 忽略 */ }
+    }
+    if (p.style && !p.theme) {
+      // 服务端只存了风格：同时套用该模板的签名主题（与手动切换保持一致）
+      const opt = styleById(p.style);
+      if (opt?.theme && window.__ebmiscTheme?.set) {
+        window.__ebmiscTheme.set(opt.theme);
+        try { localStorage.setItem(LS.theme, opt.theme); } catch { /* 忽略 */ }
+      }
+    }
+    if (p.theme && window.__ebmiscTheme?.set) window.__ebmiscTheme.set(p.theme);
+    if (typeof p.accent === "string") {
+      if (p.accent) applyAccent(p.accent); else resetAccent();
+    }
+    if (p.motion === "1" || p.motion === "0") applyMotion(p.motion === "1");
+    if (hasAny) {
+      _prefSync = { state: "saved", at: p.savedAt || data.savedAt || "", backend: true, error: "" };
+      syncAppearanceMarks();
+      paintPrefsStatus();
+      return { source: "server", restored: true };
+    } else {
+      // 服务端还没保存过外观：把浏览器里已有的选择迁移上去
+      _prefSync = { state: "idle", at: "", backend: true, error: "" };
+      let lsStyle = null, lsAccent = null, lsTheme = null;
+      try {
+        lsStyle = localStorage.getItem(LS.style);
+        lsAccent = localStorage.getItem(LS.accent);
+        lsTheme = localStorage.getItem(LS.theme);
+      } catch { /* 忽略 */ }
+      if ((lsStyle && STYLE_IDS.includes(lsStyle)) || lsAccent || lsTheme) {
+        savePrefs({ silent: true });
+      } else {
+        paintPrefsStatus();
+      }
+      return { source: "localstorage", restored: false };
+    }
+  } catch (e) {
+    _prefRestoreStarted = false;
+    _prefSync = { state: "local", at: "", backend: false, error: String((e && e.message) || e) };
+    paintPrefsStatus();
+    return { source: "error", restored: false, error: _prefSync.error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+window.__ebmiscPrefs = {
+  save: (opts) => savePrefs(opts),
+  restore: () => restorePrefs(),
+  collect: () => collectPrefs(),
+  status: () => ({ ..._prefSync }),
+};
 
 /* ---------------- 环境检测 ---------------- */
 const DETECT_TIMEOUT = 1400;
@@ -268,6 +490,7 @@ export function openEnvPanel(anchor) {
   });
   document.body.append(_panel);
   _panel.append(renderPanelContent({ mode: "detecting" }));
+  paintPrefsStatus();
   positionPanel(anchor);
   window.addEventListener("resize", reposition);
   window.visualViewport?.addEventListener("resize", reposition);
@@ -342,6 +565,8 @@ function renderPanelContent(state) {
   detectBox.append(renderDetectContent(state));
   wrap.append(detectBox);
 
+  wrap.append(renderStyleSection());
+  wrap.append(renderPrefsSection());
   wrap.append(renderThemeSection());
   wrap.append(renderAccentSection());
   wrap.append(renderMotionSection());
@@ -607,6 +832,68 @@ function refreshEnvView(env) {
   _panel.scrollTop = scroll;
 }
 
+/* ---------------- 外观：保存到本机 ---------------- */
+function renderPrefsSection() {
+  const sec = el("div", { class: "env-section env-prefs-box" });
+  sec.append(el("div", { class: "env-section-title" }, ic("check", 15), "外观 · 保存"));
+  sec.append(el("div", { class: "env-accent-note" },
+    "切换风格、昼夜、主题配色或动效后自动保存到本机 ui.conf.json；下次打开工作台（换端口、换浏览器）都会自动恢复这套外观。"));
+  const status = el("span", { class: "env-prefs-status", id: "envPrefsStatus", role: "status", "aria-live": "polite" }, "读取本机保存…");
+  const btn = el("button", { class: "env-connect-btn primary env-prefs-btn", type: "button", id: "envPrefsSave" }, ic("check", 15), "立即保存外观");
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    await savePrefs({ toast: true });
+    btn.disabled = false;
+  });
+  sec.append(el("div", { class: "env-prefs-row" }, status, btn));
+  return sec;
+}
+
+/* ---------------- 外观：界面风格模板 ---------------- */
+function renderStyleSection() {
+  const sec = el("div", { class: "env-section env-style-box" });
+  sec.append(el("div", { class: "env-section-title" }, ic("layers", 15), "外观 · 界面风格"));
+  sec.append(el("div", { class: "env-accent-note" },
+    "切换整套版式模板（字体 / 边框 / 顶栏 / 面板结构 / 状态栏），切换时恢复模板签名配色；之后仍可在下方「主题配色」继续叠加换肤。"));
+
+  const cur = document.documentElement.dataset.style || currentStyle();
+  const grid = el("div", { class: "env-style-grid", role: "group", "aria-label": "界面风格模板" });
+  const mark = (target) => sec.querySelectorAll(".env-style-card").forEach((b) => {
+    const on = b === target;
+    b.classList.toggle("selected", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+
+  for (const s of STYLE_OPTIONS) {
+    const on = s.id === cur;
+    const prev = el("span", { class: "env-style-prev", style: `background:${s.swatch[0]}` },
+      el("span", { class: "env-style-bar", style: `background:${s.swatch[0]};border-color:${s.swatch[1]}` }),
+      el("span", { class: "env-style-rail", style: `background:${s.swatch[0]};border-color:${s.swatch[1]}` }),
+      el("span", { class: "env-style-dots" },
+        ...s.swatch.slice(1).map((c) => el("span", { style: `background:${c}` }))),
+      el("span", { class: "env-style-line", style: `background:${s.swatch[2]}` }),
+      el("span", { class: "env-style-line short", style: `background:${s.swatch[1]}` }));
+    const card = el("button", {
+      type: "button", class: "env-style-card" + (on ? " selected" : ""),
+      "data-style-id": s.id, title: s.desc, "aria-pressed": String(on),
+    },
+      prev,
+      el("span", { class: "env-style-meta" },
+        el("i", { class: "code" }, s.code), el("b", {}, s.label)),
+      el("span", { class: "env-style-sub" }, s.sub),
+      el("span", { class: "env-style-desc" }, s.desc));
+    card.addEventListener("click", () => {
+      const opt = applyStyle(s.id);
+      mark(card);
+      window.__ebmiscToast?.(`界面风格 · ${opt.code} ${opt.label}`);
+      savePrefs();
+    });
+    grid.append(card);
+  }
+  sec.append(grid);
+  return sec;
+}
+
 /* ---------------- 外观：昼夜三态 ---------------- */
 const THEME_OPTS = [
   { id: "system", label: "跟随系统", iconName: "computer" },
@@ -636,6 +923,7 @@ function renderThemeSection() {
         b.classList.toggle("selected", on);
         b.setAttribute("aria-pressed", String(on));
       });
+      savePrefs();
     });
     group.append(btn);
   }
@@ -677,7 +965,7 @@ function renderAccentSection() {
       },
         el("span", { class: "env-accent-dot", style: dotStyle }),
         el("span", { class: "env-accent-name" }, a.label));
-      card.addEventListener("click", () => { applyAccent(a.seed); mark(card); });
+      card.addEventListener("click", () => { applyAccent(a.seed); mark(card); savePrefs(); });
       grid.append(card);
     }
     sec.append(grid);
@@ -695,13 +983,14 @@ function renderAccentSection() {
     class: "env-accent-card is-custom" + (customOn ? " selected" : ""),
     title: "自定义颜色",
   }, custom, el("span", { class: "env-accent-name" }, "自定义"));
-  custom.addEventListener("input", (e) => { applyAccent(e.target.value); mark(customCard); });
+  custom.addEventListener("input", (e) => { applyAccent(e.target.value); mark(customCard); schedulePrefsSave(260); });
 
   const resetBtn = el("button", { class: "env-accent-reset", type: "button" }, ic("restart", 15), "恢复默认");
   resetBtn.addEventListener("click", () => {
     resetAccent();
     mark(sec.querySelector(".env-accent-card"));
     custom.value = DEFAULT_SEED;
+    savePrefs();
   });
   sec.append(el("div", { class: "env-accent-foot" }, customCard, resetBtn));
   return sec;
@@ -714,7 +1003,7 @@ function renderMotionSection() {
   const reduced = document.documentElement.classList.contains("reduce-motion");
   const input = el("input", { type: "checkbox", id: "envReduceMotion", "aria-describedby": "envReduceNote" });
   input.checked = reduced;
-  input.addEventListener("change", () => applyMotion(input.checked));
+  input.addEventListener("change", () => { applyMotion(input.checked); savePrefs(); });
   sec.append(el("label", { class: "env-switch-row", for: "envReduceMotion" },
     el("span", { class: "env-switch-copy" },
       el("span", { class: "env-switch-label" }, "减弱动效"),
@@ -766,6 +1055,14 @@ function confirmHardReset() {
 
 async function hardResetApp() {
   try { localStorage.clear(); } catch { /* 隐私模式 */ }
+  // 本机服务保存的外观偏好同步恢复默认，否则刷新后会被 /api/prefs 又读回来
+  try {
+    await fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prefs: { style: "ir", theme: "dark", accent: "", motion: "0" } }),
+    });
+  } catch { /* 静态托管没有该接口，忽略 */ }
   try { sessionStorage.clear(); } catch { /* 忽略 */ }
   try {
     for (const c of document.cookie.split(";")) {

@@ -1,5 +1,5 @@
 /*
- * audio.js — 音频隐写 / 分析：WAV 结构、采样 LSB、频谱图、MP3 帧与 ID3、DeepSound/MP3Stego 指引。
+ * audio.js — 音频隐写 / 分析：WAV 结构、采样 LSB、频谱图、MP3 帧与 ID3、MP3Stego 内置提取、DeepSound/MP3Stego 指引。
  */
 import {
   strBytes, bytesStr, hexOf, fmtSize, concatBytes, printableRatio, looksLikeText, bytePreview, esc,
@@ -291,7 +291,7 @@ register({
         `MPEG 帧 ${frames}，首帧起 0x${(id3 ? 10 + id3.size : 0).toString(16)}，估算时长 ${dur.toFixed(1)}s，平均比特率 ${frames ? (brSum / frames).toFixed(0) : 0} kbps`,
         trailing > 0 ? `⚠ 最后一帧（0x${lastEnd.toString(16)}）之后还有 ${trailing} 字节 → 可能 MP3Stego / 附加数据：\n${hexOf(bytes.subarray(lastEnd, lastEnd + 64))}` : "最后一帧与文件末尾对齐，无附加数据",
         "",
-        "MP3Stego：用 decode -X -P <口令> s.mp3 提取（口令暴力可用 mp3stego 循环脚本）。",
+        "MP3Stego：直接点「MP3Stego 提取（自动口令）」即可内置解码（无需外部 Decode.exe）；也可手动 decode -X -P <口令> s.mp3。",
       ].join("\n"),
     };
   },
@@ -321,7 +321,7 @@ register({
     "   · DTMF 用 multimon-ng -a DTMF；摩斯用本工具「摩斯电码」贴听写结果",
     "",
     "5) 专用工具：",
-    "   · MP3Stego: decode -X -P pass s.mp3",
+    "   · MP3Stego: 本工具「MP3Stego 提取（自动口令）」（内置，无需 Decode.exe）；或 decode -X -P pass s.mp3",
     "   · DeepSound: Windows GUI，选文件 + 口令后 Extract",
     "   · steghide（wav）: 本工具「steghide 提取」",
     "   · silenteye / wavsteg / stegolsb",

@@ -40,19 +40,27 @@ function worker() {
   return W;
 }
 
-/* argv / argvList 二选一；超时后 kill worker 并重建（内存已脏，不复用） */
-function call7z({ bytes, name, argv, argvList, stopOnSuccess = false, collect = true, timeout = 180000 }) {
+/*
+ * argv / argvList 二选一；超时后 kill worker 并重建（内存已脏，不复用）。
+ * fresh = true：本次结果返回后也重建 worker —— 7zz WASM 单实例连续 callMain 约 450 次后
+ * 堆会坏（"memory access out of bounds"），大批量口令爆破必须每批换新实例。
+ */
+export function call7z({ bytes, name, argv, argvList, stopOnSuccess = false, collect = true, timeout = 180000, fresh = false }) {
   return new Promise((resolve, reject) => {
     let w;
     try { w = worker(); } catch (e) { reject(e); return; }
     const id = ++SEQ;
+    const dropWorker = () => { try { W && W.terminate(); } catch { /* ignore */ } W = null; };
     const timer = setTimeout(() => {
       PEND.delete(id);
-      try { W && W.terminate(); } catch { /* ignore */ }
-      W = null;
+      dropWorker();
       reject(new Error(`解包超时（${Math.round(timeout / 1000)} s）。包可能过大或算法极慢，可先用「全格式清单」看条目规模。`));
     }, timeout);
-    PEND.set(id, { resolve, reject, timer });
+    PEND.set(id, {
+      resolve: (d) => { if (fresh) dropWorker(); resolve(d); },
+      reject: (e) => { if (fresh) dropWorker(); reject(e); },
+      timer,
+    });
     try {
       w.postMessage({ id, name, bytes, argv, argvList, stopOnSuccess, collect });
     } catch (e) {
@@ -426,18 +434,28 @@ register({
     if (!cands.length) {
       return { text: "没有候选口令。填「字典」或「掩码」后再跑。\n例：字典填 flag、admin、123456；掩码填 ?d?d?d?d 试 0000-9999。" };
     }
-    const argvList = cands.map((c) => ["t", "%IN%", "-p" + c, "-bso0", "-bsp0"]);
-    const r = await call7z({
-      bytes, name, argvList, stopOnSuccess: true, collect: false,
-      timeout: Math.min(600000, 30000 + cands.length * 60),
-    });
-    const hit = (r.hits || []).find((h) => h.code === 0);
-    const tried = r.tried || 0;
-    const head = [`归档：${name}（${kind}，${fmtSize(bytes.length)}）`, `候选 ${cands.length} 个，已试 ${tried} 个，用时 ${r.ms} ms（约 ${Math.round(tried / Math.max(0.001, r.ms / 1000))} 次/秒）`];
+    // 7zz WASM 单实例连续 callMain 约 450 次后堆损坏（memory access out of bounds），
+    // 表现为后面的正确口令也测不出来。所以按批（300 个）换新 worker 跑，批次间只传候选 argv。
+    const BATCH = 300;
+    const t0 = performance.now();
+    let hit = null, tried = 0, lastCode = 2, lastLog = "";
+    for (let off = 0; off < cands.length && !hit; off += BATCH) {
+      const chunk = cands.slice(off, off + BATCH);
+      const argvList = chunk.map((c) => ["t", "%IN%", "-p" + c, "-bso0", "-bsp0"]);
+      const r = await call7z({
+        bytes, name, argvList, stopOnSuccess: true, collect: false, fresh: true,
+        timeout: Math.min(120000, 15000 + chunk.length * 200),
+      });
+      tried += r.tried || 0;
+      lastCode = r.code; lastLog = r.log || "";
+      const h = (r.hits || []).find((x) => x.code === 0);
+      if (h) hit = { i: off + h.i, pwd: chunk[h.i] };
+    }
+    const ms = Math.max(1, Math.round(performance.now() - t0));
+    const head = [`归档：${name}（${kind}，${fmtSize(bytes.length)}）`, `候选 ${cands.length} 个，已试 ${tried} 个，用时 ${ms} ms（约 ${Math.round(tried / (ms / 1000))} 次/秒）`];
     if (!hit) {
-      const last = (r.hits || [])[r.hits.length - 1];
       return {
-        text: [...head, "", `未命中（最后状态：${explainCode(last ? last.code : 2, last ? last.log : "")}）`, "",
+        text: [...head, "", `未命中（最后状态：${explainCode(lastCode, lastLog)}）`, "",
           "下一步：",
           "· 换更大字典（rockyou 前 10 万常用口令；本工具单次上限 20 万）",
           "· 口令常是题目线索：文件名、作者、比赛名、flag 前缀、日期",
@@ -445,8 +463,8 @@ register({
           "· 已知明文片段时 bkcrack 比爆破快几个数量级（本机命令行）"].join("\n"),
       };
     }
-    const pwd = cands[hit.i];
-    const ex = await call7z({ bytes, name, argv: ["x", "%IN%", "-o%OUT%", "-y", "-p" + pwd], timeout: 300000 });
+    const pwd = hit.pwd;
+    const ex = await call7z({ bytes, name, argv: ["x", "%IN%", "-o%OUT%", "-y", "-p" + pwd], timeout: 300000, fresh: true });
     const o = ex.hits && ex.hits[0];
     const out = (o && o.out) || [];
     const keep = Math.max(1, Number(p.keep) || 25);

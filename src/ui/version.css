@@ -1,0 +1,96 @@
+/* version.css — 版本更新记录弹窗 + 左侧图标轨底部入口组（环境上方） */
+
+.ir-rail-btm {
+  margin-top: auto; display: flex; flex-direction: column;
+  align-items: center; gap: 6px; flex: none;
+}
+.ir-rail-btm .ir-rail-i.btm { margin-top: 0; }
+.ir-rail-i#btnVer { color: var(--on-surface-var); font-size: 10.5px; letter-spacing: 0; }
+
+/* ---------- 弹窗 ---------- */
+.ver-modal {
+  width: min(690px, 100%); max-height: min(84vh, 840px);
+  padding: 0; overflow: hidden; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--outline-var);
+  border-radius: var(--r-lg); box-shadow: var(--el-3);
+}
+.ver-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 15px 18px 12px; border-bottom: 1px solid var(--outline-var); flex: none;
+}
+.ver-head h2 { margin: 0; font-size: 17px; letter-spacing: .01em; color: var(--on-surface); }
+.ver-sub {
+  margin-top: 3px; font-family: var(--mono); font-size: 10px; letter-spacing: .05em;
+  color: var(--on-surface-var);
+}
+.ver-cur { display: flex; align-items: center; gap: 8px; flex: none; }
+.ver-cur > span { font-family: var(--mono); font-size: 10px; color: var(--on-surface-var); }
+.ver-cur b {
+  font-family: var(--mono); font-size: 15px; font-weight: 700; color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 38%, transparent);
+  border-radius: 4px; padding: 2px 8px; line-height: 1.3;
+}
+.ver-x {
+  border: 0; background: transparent; color: var(--on-surface-var); cursor: pointer;
+  padding: 4px; border-radius: 4px; display: grid; place-items: center; margin-left: 2px;
+}
+.ver-x:hover { background: var(--surface-2); color: var(--on-surface); }
+.ver-rule {
+  padding: 9px 18px; font-size: 11.5px; line-height: 1.7; color: var(--on-surface-var);
+  background: var(--surface-1); border-bottom: 1px solid var(--outline-var); flex: none;
+}
+.ver-rule b { color: var(--on-surface); font-weight: 600; }
+.ver-rule code {
+  font-family: var(--mono); font-size: 11px; color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  border-radius: 3px; padding: 0 4px;
+}
+
+.ver-list { overflow-y: auto; padding: 4px 18px 10px; }
+.ver-item {
+  display: grid; grid-template-columns: 66px 1fr; gap: 10px;
+  padding: 11px 0; border-bottom: 1px dashed var(--outline-var);
+}
+.ver-item:last-child { border-bottom: 0; }
+.ver-item.is-base { opacity: .82; }
+.ver-l { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+.ver-no {
+  font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: .01em;
+  color: var(--on-surface-var); line-height: 1.3;
+}
+.ver-item.is-new .ver-no { color: var(--primary); }
+.ver-date { font-family: var(--mono); font-size: 9.5px; color: var(--on-surface-var); }
+.ver-tag {
+  font-family: var(--mono); font-size: 9px; line-height: 1.4; padding: 0 4px;
+  border: 1px solid var(--outline-var); border-radius: 3px; color: var(--on-surface-var);
+}
+.ver-item.is-new .ver-tag {
+  color: var(--primary); border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.ver-title { font-size: 13px; font-weight: 700; color: var(--on-surface); line-height: 1.45; }
+.ver-desc { margin-top: 3px; font-size: 11.5px; line-height: 1.65; color: var(--on-surface-var); }
+.ver-foot {
+  padding: 9px 18px 11px; border-top: 1px solid var(--outline-var); flex: none;
+  font-family: var(--mono); font-size: 10px; line-height: 1.6; color: var(--on-surface-var);
+  background: var(--surface-1);
+}
+
+/* 风格微调：对齐各自模板的圆角与字体气质 */
+html[data-style="soc"] .ver-modal { border-radius: 5px; }
+html[data-style="soc"] .ver-cur b { border-radius: 3px; }
+html[data-style="kali"] .ver-modal { border-radius: 2px; }
+html[data-style="kali"] .ver-head h2::before { content: "▸ "; color: var(--primary); }
+html[data-style="analyst"] .ver-modal { border-radius: 3px; }
+html[data-style="analyst"] .ver-head h2 { font-size: 16px; }
+html[data-style="analyst"] .ver-cur b { border-radius: 2px; }
+
+@media (max-width: 620px) {
+  .ver-head { flex-wrap: wrap; padding: 12px 14px 10px; }
+  .ver-rule { padding: 8px 14px; }
+  .ver-list { padding: 2px 14px 8px; }
+  .ver-item { grid-template-columns: 1fr; gap: 4px; }
+  .ver-l { flex-direction: row; align-items: center; gap: 6px; }
+  .ver-foot { padding: 8px 14px 10px; }
+}

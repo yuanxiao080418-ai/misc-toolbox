@@ -20,6 +20,7 @@
 export const CATEGORIES = [
   { id: "home",      name: "首页 · 一把梭",   icon: "bolt", pinned: true },
   { id: "onestep",   name: "一键解题 · 全方向", icon: "sparkles", page: "onestep", pinned: true },
+  { id: "ai",        name: "AI 解题助手",     icon: "sparkles", page: "ai", pinned: true },
   { id: "base",      name: "Base 系列",       icon: "tag" },
   { id: "text",      name: "文本 / 传输编码", icon: "translate" },
   { id: "fancy",     name: "花式 / CTF 编码", icon: "auto_awesome" },

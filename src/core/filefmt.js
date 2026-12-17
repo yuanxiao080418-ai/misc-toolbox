@@ -330,6 +330,69 @@ register({
   },
 });
 
+/* 010 Editor 式核心：按偏移改字节并导出新文件（二进制模板等进阶留在桌面软件） */
+function parseHexPatch(s) {
+  const clean = String(s || "").replace(/0x/gi, "").replace(/[^0-9a-fA-F]/g, "");
+  if (!clean.length) return new Uint8Array(0);
+  if (clean.length % 2) throw new Error("十六进制字节串长度必须为偶数（两字符一字节）");
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+register({
+  id: "hex-patch",
+  cat: "filefmt",
+  name: "十六进制修补 / 改字节",
+  desc: "按偏移写入十六进制字节或文本，导出修补后的新文件并展示改动前后对照（改文件头、宽高、CRC、伪加密位等核心操作）。",
+  tags: ["hot", "forensic"],
+  kind: "file",
+  params: [
+    { key: "off", label: "起始偏移（0x 开头按十六进制，纯数字按十进制）", type: "text", default: "0" },
+    { key: "hex", label: "写入字节（十六进制，空格分隔，如 00 00 00 01）", type: "text", default: "" },
+    { key: "ascii", label: "或写入文本（hex 为空时生效）", type: "text", default: "" },
+  ],
+  runFile: async (bytes, p) => {
+    const rawOff = String(p.off ?? "").trim();
+    let off = 0;
+    if (rawOff) {
+      if (/^0x/i.test(rawOff)) off = parseInt(rawOff, 16);
+      else if (/^[0-9]+$/.test(rawOff)) off = parseInt(rawOff, 10);
+      else if (/^[0-9a-fA-F]+$/.test(rawOff)) off = parseInt(rawOff, 16);
+      else off = NaN;
+    }
+    if (!Number.isFinite(off) || off < 0) throw new Error("偏移不合法：" + rawOff);
+    let patch = parseHexPatch(p.hex);
+    if (!patch.length && p.ascii) patch = strBytes(String(p.ascii));
+    if (!patch.length) throw new Error("没有要写入的字节：请填写十六进制字节串（如 00 00 00 01）或文本。");
+    if (off > bytes.length + 0x100000) throw new Error(`偏移 0x${off.toString(16)} 超出文件末尾太多（文件 ${bytes.length} 字节）`);
+    const end = Math.max(bytes.length, off + patch.length);
+    const out = new Uint8Array(end);
+    out.set(bytes, 0);
+    out.set(patch, off);
+    const from = Math.floor(off / 16) * 16;
+    const to = Math.min(end, Math.ceil((off + patch.length) / 16) * 16);
+    const before = bytes.subarray(from, Math.min(bytes.length, to));
+    const after = out.subarray(from, Math.min(out.length, to));
+    const grew = out.length - bytes.length;
+    return {
+      text: [
+        `偏移 0x${off.toString(16)} 起写入 ${patch.length} 字节：${hexOf(patch, " ")}`,
+        `文件大小 ${bytes.length} → ${out.length} 字节${grew ? `（尾部补零扩展 ${grew} 字节）` : ""}`,
+        "",
+        `修改前（基址 0x${from.toString(16)}）：`,
+        hexdump(before, 256),
+        "",
+        `修改后（基址 0x${from.toString(16)}）：`,
+        hexdump(after, 256),
+        "",
+        "已生成修补文件可下载；若改动跨结构（如宽高 / CRC），请再用对应校验或结构操作复核。",
+      ].join("\n"),
+      files: [{ name: "patched.bin", mime: "application/octet-stream", bytes: out }],
+    };
+  },
+});
+
 /* ---------------- PE / ELF ---------------- */
 register({
   id: "pe-info",

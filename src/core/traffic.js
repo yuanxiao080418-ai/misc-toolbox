@@ -9,6 +9,7 @@ import { register } from "./registry.js";
 
 /* ================= 容器解析 ================= */
 export function parseCapture(bytes) {
+  if (!bytes || bytes.length < 24) throw new Error("文件过小，不是 pcap/pcapng（至少 24 字节）");
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const magic = dv.getUint32(0, false);
   if (magic === 0x0a0d0d0a) return parsePcapng(bytes);

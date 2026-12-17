@@ -20,11 +20,41 @@ const MORSE = {
 };
 const MORSE_REV = Object.fromEntries(Object.entries(MORSE).map(([k, v]) => [v, k]));
 
+/* 标准摩斯解码：空白分隔字符，/ 或 3+ 空白/换行 分隔单词 */
+function morseStandardDecode(s) {
+  const words = s.split(/\s*\/\s*|\s{3,}|\n+/);
+  return words.map((w) => w.split(/\s+/).map((code) => {
+    const c = code.trim();
+    if (!c) return "";
+    return MORSE_REV[c] || (c === "?" ? "" : "¿");
+  }).join("")).join(" ").trim();
+}
+
+/*
+ * 点划二进制：点=1、划=0，空白 / 斜杠 / 换行 分组，每组是一个 Unicode 码位
+ * （按位写入、不补前导零，所以 ASCII 字母 7 位，汉字 15~16 位）。
+ * 例：`..--..-` → 1100110 → f；`.---.--....---..` → 0x89E3 → 解。
+ */
+function morseBinaryDecode(s) {
+  const groups = s.split(/[\s/]+/).filter(Boolean);
+  if (!groups.length) return null;
+  let out = "", hasLong = false;
+  for (const g of groups) {
+    if (!/^[.-]+$/.test(g) || g.length > 24) return null;
+    const cp = parseInt(g.replace(/\./g, "1").replace(/-/g, "0"), 2);
+    if (!Number.isFinite(cp) || cp < 0x20 || cp > 0x10ffff) return null;
+    if ((cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+    out += String.fromCodePoint(cp);
+    if (g.length >= 7) hasLong = true;
+  }
+  return hasLong ? out : null;
+}
+
 register({
   id: "morse",
   cat: "fancy",
   name: "摩斯电码",
-  desc: "标准国际摩斯表（字母/数字/标点）。解码容忍任意分隔符与大小写。",
+  desc: "标准国际摩斯表（字母/数字/标点）。解码容忍任意分隔符与大小写；整串不是标准摩斯时会自动按「点划二进制」再解（点=1、划=0，空格分组、不补前导零，按 Unicode 码位还原，中文也能解）。",
   tags: ["hot", "ctf"],
   params: [
     { key: "dot", label: "点符号", type: "text", default: "." },
@@ -44,12 +74,10 @@ register({
     if (p.dash !== "-") s = s.split(p.dash).join("-");
     s = s.replace(/\u00b7/g, ".").replace(/[_\u2212\u2013\u2014]/g, "-");
     s = s.replace(/\|/g, " / ");
-    const words = s.split(/\s*\/\s*|\s{3,}|\n+/);
-    return words.map((w) => w.split(/\s+/).map((code) => {
-      const c = code.trim();
-      if (!c) return "";
-      return MORSE_REV[c] || (c === "?" ? "" : "¿");
-    }).join("")).join(" ").trim();
+    const std = morseStandardDecode(s);
+    if (!std.includes("¿")) return std;
+    const bin = morseBinaryDecode(s);
+    return bin !== null ? bin : std;
   },
   detect(t) {
     const s = t.trim();

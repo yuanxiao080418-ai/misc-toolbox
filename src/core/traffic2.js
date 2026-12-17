@@ -6,11 +6,11 @@
  * 与 traffic.js 的分工：traffic.js 负责「单点深挖」（统计、HTTP 文本、DNS、ICMP、USB、WebShell），
  * 本文件负责「结构化取证」：字节级解析（不破坏二进制）、协议指纹、攻击行为判定。
  */
-import { register } from "./registry.js";
+import { register, getOp } from "./registry.js";
 import { parseCapture, buildStreams } from "./traffic.js";
 import {
   bytesStr, hexOf, fmtSize, fmtTime, concatBytes, strBytes,
-  md5, shannonEntropy, printableRatio,
+  md5, shannonEntropy, printableRatio, gzipInflate,
 } from "./util.js";
 
 const PORT_HINT = {
@@ -116,8 +116,9 @@ export function httpMessages(buf) {
       off = bodyEnd;
       continue;
     }
-    const cl = parseInt(head["content-length"] || "0", 10);
-    if (Number.isFinite(cl) && cl > 0) bodyEnd = Math.min(bodyOff + cl, buf.length);
+    const clHeader = head["content-length"];
+    const cl = parseInt(clHeader || "0", 10);
+    if (clHeader !== undefined && Number.isFinite(cl) && cl >= 0) bodyEnd = Math.min(bodyOff + cl, buf.length);
     else if (!isReq) bodyEnd = buf.length; // 无长度响应当作到流尾
     out.push({
       kind: isReq ? "req" : "res",
@@ -941,12 +942,670 @@ register({
   },
 });
 
+/* ================= 10. 流量情报速览（网址 / 文件 / 工具 / 口令） ================= */
+
+const INTEL_TOOL_UA = [
+  ["sqlmap", "SQL 注入 / 自动化利用", /\bsqlmap\b/i],
+  ["Nmap", "端口 / 服务扫描", /\bnmap\b|nmap scripting engine/i],
+  ["Masscan", "高速端口扫描", /\bmasscan\b/i],
+  ["Nikto", "Web 漏洞扫描", /\bnikto\b/i],
+  ["Dirsearch", "目录 / 路径爆破", /\bdirsearch\b/i],
+  ["Gobuster", "目录 / 路径爆破", /\bgobuster\b/i],
+  ["ffuf", "目录 / 参数爆破", /\bffuf\b/i],
+  ["wfuzz", "目录 / 参数爆破", /\bwfuzz\b/i],
+  ["dirb", "目录 / 路径爆破", /\bdirb\b/i],
+  ["Nuclei", "模板化漏洞扫描", /\bnuclei\b/i],
+  ["xray", "被动 / 主动漏洞扫描", /\bxray\b/i],
+  ["AWVS / Acunetix", "Web 漏洞扫描", /acunetix|awvs|\bwvs\b/i],
+  ["Nessus", "漏洞扫描", /\bnessus\b/i],
+  ["OpenVAS", "漏洞扫描", /openvas/i],
+  ["Burp Suite", "Web 抓包 / 重放 / 爆破", /\bburp\b/i],
+  ["OWASP ZAP", "Web 抓包 / 扫描", /zaproxy|owasp[- ]?zap/i],
+  ["Wpscan", "WordPress 扫描", /\bwpscan\b/i],
+  ["WhatWeb", "Web 指纹识别", /\bwhatweb\b/i],
+  ["Hydra", "口令爆破", /\bhydra\b/i],
+  ["Medusa", "口令爆破", /\bmedusa\b/i],
+  ["Metasploit", "漏洞利用框架", /metasploit|meterpreter|msfvenom/i],
+  ["Cobalt Strike", "C2 / 后渗透平台", /cobalt\s*strike/i],
+  ["蚁剑 AntSword", "WebShell 管理工具", /antsword|ant_sword|ant-sword/i],
+  ["冰蝎 Behinder", "WebShell 管理工具", /behinder/i],
+  ["哥斯拉 Godzilla", "WebShell 管理工具", /godzilla/i],
+  ["中国菜刀", "WebShell 管理工具", /菜刀|caidao|chopper/i],
+  ["curl", "命令行 HTTP 客户端", /\bcurl\//i],
+  ["Wget", "命令行下载工具", /\bwget\//i],
+  ["python-requests", "Python 脚本请求", /python-requests|python-urllib|aiohttp/i],
+  ["Go-http-client", "Go 程序请求", /go-http-client/i],
+  ["PowerShell", "Windows 脚本 / 下载", /powershell|winhttp|windows-?powershell/i],
+  ["Java / OkHttp", "Java 客户端请求", /java\/|okhttp|apache-httpclient/i],
+];
+
+const INTEL_TOOL_TEXT = [
+  ["sqlmap", "SQL 注入 / 自动化利用", /\bsqlmap\b/i],
+  ["蚁剑 AntSword", "WebShell 管理工具", /antsword/i],
+  ["冰蝎 Behinder", "WebShell 管理工具", /behinder/i],
+  ["哥斯拉 Godzilla", "WebShell 管理工具", /godzilla/i],
+  ["中国菜刀", "WebShell 管理工具", /菜刀|chopper|caidao/i],
+  ["Metasploit", "漏洞利用框架", /meterpreter|msfvenom|metasploit/i],
+  ["Nmap", "端口 / 服务扫描", /nmap scripting engine/i],
+  ["Nuclei", "模板化漏洞扫描", /\bnuclei\b/i],
+  ["dirsearch", "目录 / 路径爆破", /\bdirsearch\b/i],
+  ["Hydra", "口令爆破", /\bhydra\b/i],
+];
+
+const INTEL_ATTACKS = [
+  ["SQL 注入", /(^|[\s'"()])union(?:\s+all)?\s+select\b|information_schema|extractvalue\s*\(|updatexml\s*\(|\bsleep\s*\(\s*\d|\bbenchmark\s*\(|waitfor\s+delay|['"]\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d/i],
+  ["XSS 跨站脚本", /<script\b|onerror\s*=|onload\s*=|javascript:|document\.cookie|alert\s*\(/i],
+  ["路径穿越 / 文件包含", /\.\.\/(?:\.\.\/)*|%2e%2e%2f|%2e%2e\/|php:\/\/|file:\/\/|\/etc\/(?:passwd|shadow)|win\.ini|boot\.ini/i],
+  ["命令注入", /(?:^|[;&|])\s*(?:whoami|uname\s+-a|ipconfig|ifconfig|net\s+user|cat\s+\/etc\/passwd|ls\s+-la)\b|\$\([^)]{1,80}\)|`[^`]{1,80}`/i],
+  ["WebShell 代码", /<\?php[\s\S]{0,300}(?:eval|assert|system|shell_exec|passthru)\s*\(|(?:eval|assert|base64_decode)\s*\(\s*\$_(?:POST|GET|REQUEST)/i],
+];
+
+const INTEL_PATH_RE = /(?:\/(?:etc|var|usr|home|root|tmp|opt|proc|sys|www|srv|mnt|data|app|inetpub|windows|boot|dev)(?:\/[A-Za-z0-9._@+\-\u4e00-\u9fff]{1,80}){1,8}|[A-Za-z]:\\(?:[^\\\s"'<>|?*]{1,60}\\){1,8}[^\\\s"'<>|?*]{1,60})/g;
+const INTEL_FLAG_RE = /\b(?:NSSCTF|flag|ctf|FSCTF|DASCTF|ISCC|HNCTF|BUUCTF|CTFshow|GEEK|NPUCTF|SWPUCTF)\{[^{}\r\n]{1,200}\}/gi;
+
+function intelB64Bytes(s) {
+  try {
+    const bin = atob(String(s).replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/"));
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  } catch { return new Uint8Array(0); }
+}
+
+function intelDecode(s, plus = false) {
+  let t = String(s);
+  if (plus) t = t.replace(/\+/g, " ");
+  try { return decodeURIComponent(t); } catch { return t; }
+}
+
+function intelClean(b) {
+  return bytesStr(b).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]+/g, " ");
+}
+
+async function intelBodyText(m, cap = 400000) {
+  if (!m.body || !m.body.length) return "";
+  let b = m.body;
+  if (/gzip/i.test(m.headers["content-encoding"] || "") && b.length < (4 << 20)) {
+    try { b = await gzipInflate(b); } catch { /* 保留原样 */ }
+  }
+  return bytesStr(b.subarray(0, cap));
+}
+
+function intelMultipart(text) {
+  const fields = [], files = [];
+  const parts = text.split(/\r?\n--[^\r\n]*/);
+  for (const part of parts) {
+    const m = part.match(/content-disposition:\s*form-data;?([^\r\n]*)/i);
+    if (!m) continue;
+    const attrs = m[1];
+    const nameM = attrs.match(/\bname="([^"]*)"/i);
+    const fnM = attrs.match(/\bfilename="([^"]*)"/i);
+    let val = "";
+    const sep = part.search(/\r?\n\r?\n/);
+    if (sep >= 0) val = part.slice(sep).replace(/^\r?\n\r?\n/, "").replace(/\r?\n$/, "");
+    if (fnM) files.push({ field: nameM ? nameM[1] : "", name: fnM[1], size: val.length });
+    else if (nameM) fields.push([nameM[1], val.slice(0, 2000)]);
+  }
+  return { fields, files };
+}
+
+function intelFormPairs(text, ct) {
+  const pairs = [];
+  let files = [];
+  if (/multipart\/form-data/i.test(ct)) {
+    const mp = intelMultipart(text);
+    for (const [k, v] of mp.fields) pairs.push([k, v]);
+    files = mp.files;
+    return { pairs, files };
+  }
+  if (/application\/json/i.test(ct) || /^\s*[\[{]/.test(text)) {
+    try {
+      const walk = (o, d) => {
+        if (!o || typeof o !== "object" || d > 4) return;
+        for (const [k, v] of Object.entries(o)) {
+          if (v && typeof v === "object") walk(v, d + 1);
+          else if (v !== null && v !== undefined) pairs.push([k, String(v)]);
+        }
+      };
+      walk(JSON.parse(text), 0);
+      return { pairs, files };
+    } catch { /* fallback regex */ }
+    for (const m of text.matchAll(/"([A-Za-z0-9_.-]{1,40})"\s*:\s*"([^"]{0,1000})"/g)) pairs.push([m[1], m[2]]);
+    return { pairs, files };
+  }
+  for (const seg of text.split("&")) {
+    if (!seg) continue;
+    const i = seg.indexOf("=");
+    const k = i >= 0 ? seg.slice(0, i) : seg;
+    const v = i >= 0 ? seg.slice(i + 1) : "";
+    pairs.push([intelDecode(k, true), intelDecode(v, true)]);
+  }
+  return { pairs, files };
+}
+
+function intelUrlParts(rawPath) {
+  const q = rawPath.indexOf("?");
+  const path = q >= 0 ? rawPath.slice(0, q) : rawPath;
+  const query = q >= 0 ? rawPath.slice(q + 1) : "";
+  const pairs = [];
+  if (query) {
+    for (const seg of query.split("&")) {
+      if (!seg) continue;
+      const i = seg.indexOf("=");
+      const k = i >= 0 ? seg.slice(0, i) : seg;
+      const v = i >= 0 ? seg.slice(i + 1) : "";
+      pairs.push([intelDecode(k, true), intelDecode(v, true)]);
+    }
+  }
+  return {
+    path,
+    query,
+    pairs,
+    decodedPath: intelDecode(path),
+    queryDecoded: pairs.map(([k, v]) => `${k}=${v}`).join("&"),
+  };
+}
+
+function intelCredsFromPairs(pairs) {
+  let user = "", pass = "";
+  for (const [k, v] of pairs) {
+    const lk = k.toLowerCase().trim();
+    if (!user && /^(user|username|uname|account|email|login|loginname|uid|user_id|userid|user_name)$/.test(lk)) user = v;
+    if (!pass && /^(pass|passwd|password|pwd|passcode|pass_word|user_pass|userpass|passw)$/.test(lk)) pass = v;
+  }
+  return { user: String(user || "").slice(0, 200), pass: String(pass || "").slice(0, 200) };
+}
+
+function intelUrlTags(ex) {
+  const tags = [];
+  const lu = ex.decodedPath.toLowerCase();
+  const ext = (lu.match(/\.([a-z0-9]{1,6})$/) || [])[1] || "";
+  const dyn = /^(php\d?|phtml|jsp|jspx|asp|aspx|ashx|asmx|cgi|pl|py|do|action)$/.test(ext);
+  const pn = new Set(ex.pairs.map(([k]) => k.toLowerCase()));
+  const execParam = ["cmd", "exec", "command", "shell", "run"].find((k) => pn.has(k));
+  const hasUser = [...pn].some((k) => /^(user|username|uname|account|email|login|loginname|uid|user_id|userid|user_name)$/.test(k));
+  const hasPass = [...pn].some((k) => /^(pass|passwd|password|pwd|passcode|pass_word|user_pass|userpass|passw)$/.test(k));
+  const all = (ex.queryDecoded + "\n" + ex.reqText.slice(0, 40000));
+  const add = (t) => { if (!tags.includes(t)) tags.push(t); };
+
+  if (INTEL_ATTACKS[4][1].test(ex.reqText) || (dyn && (execParam || pn.has("z0")))) add("疑似 WebShell 通信");
+  else if (dyn && pn.has("pass") && !hasUser) add("疑似 WebShell 通信");
+  if (INTEL_ATTACKS[0][1].test(all) || /sqlmap/i.test(ex.ua)) add("SQL 注入探测");
+  if (INTEL_ATTACKS[1][1].test(all)) add("XSS 探测");
+  if (INTEL_ATTACKS[2][1].test(ex.decodedPath + " " + ex.queryDecoded)) add("路径穿越 / 文件读取");
+  if (INTEL_ATTACKS[3][1].test(ex.queryDecoded) || (execParam && ex.pairs.some(([k, v]) => k.toLowerCase() === execParam && String(v).trim()))) add("命令执行参数");
+  if (ex.files.length || /multipart\/form-data/i.test(ex.ct) || /upload|upfile|file_?upload|ueditor|kindeditor|fckeditor|attach/i.test(lu)) add("文件上传");
+  if (/login|signin|sign-in|dologin|auth|passport|user_login|admin_login|session\/?$/.test(lu) || (hasUser && hasPass)) add("登录 / 认证");
+  if (/admin|manage|manager|console|dashboard|backend|phpmyadmin|wp-admin/i.test(lu)) add("后台 / 管理面板");
+  if (/\.git(\/|$)|\.svn|\.env\b|web\.config|wp-config\.php|config\.php|config\.json|\.bak\b|\.old\b|\.sql\b|backup|phpinfo|phpmyadmin|\.ds_store|\.htaccess|\/etc\/passwd/i.test(lu)) add("敏感文件 / 配置探测");
+  if (dyn) add("动态脚本");
+  if (/shell|webshell|cmd|eval/i.test(lu) && dyn) add("疑似 WebShell 地址");
+  if (/\.(png|jpe?g|gif|bmp|ico|svg|webp|css|js|map|woff2?|ttf|eot|mp[34]|avi|mov)$/i.test(lu)) add("静态资源");
+  if (/\.(zip|rar|7z|tar|gz|tgz|sql|bak|old|pdf|docx?|xlsx?|pptx?|csv|txt|conf|ini|log)$/i.test(lu)) add("文件下载 / 文档");
+  if (/\/api\/|\.json$/.test(lu) || /json/i.test(ex.ct) || /xmlhttprequest/i.test(ex.reqHeaders["x-requested-with"] || "")) add("API 接口");
+  if (!tags.length) add("普通页面 / 请求");
+  return tags;
+}
+
+register({
+  id: "pcap-intel",
+  cat: "traffic",
+  name: "流量情报速览（网址 / 文件 / 工具 / 口令）",
+  desc: "直接读懂 pcap：还原访问网址及其用途（登录/上传/后台/WebShell/注入探测/敏感文件…）、被访问或上传的文件路径、入侵工具 UA/指纹、明文与表单口令、Token/Cookie、命令回显和 flag。",
+  tags: ["hot", "forensic"],
+  kind: "file",
+  params: [
+    { key: "max", label: "每节最多展示条数", type: "number", default: 30 },
+    { key: "all", label: "连同静态资源/普通页面一起列出网址", type: "bool", default: false },
+  ],
+  runFile: async (bytes, p, ctx) => {
+    let cap;
+    try { cap = parseCapture(bytes); } catch (e) { return { text: `无法解析为 pcap/pcapng：${e && e.message || e}\n请确认拖入的是抓包文件（pcap 或 pcapng）。` }; }
+    const { streams, decoded } = buildStreams(cap.packets, cap.linktype);
+    const max = Math.max(5, Number(p.max) || 30);
+    const showAll = !!p.all;
+
+    const urlMap = new Map();
+    const pathMap = new Map();
+    const toolMap = new Map();
+    const attackMap = new Map();
+    const credMap = new Map();
+    const tokenSet = new Set();
+    const cookieSet = new Set();
+    const flagSet = new Set();
+    const fileSet = new Set();
+    const cmdRecords = [];
+    const attemptGroups = new Map();
+    const noteSet = new Set();
+    const dnsNames = new Map();
+
+    const addTool = (name, kind, evidence) => {
+      if (!toolMap.has(name)) toolMap.set(name, { name, kind, count: 0, evidence: new Set() });
+      const t = toolMap.get(name);
+      t.count++;
+      if (evidence && t.evidence.size < 4) t.evidence.add(String(evidence).slice(0, 160));
+    };
+    const addAttack = (label, evidence) => {
+      if (!attackMap.has(label)) attackMap.set(label, { label, count: 0, evidence: new Set() });
+      const a = attackMap.get(label);
+      a.count++;
+      if (evidence && a.evidence.size < 4) a.evidence.add(String(evidence).slice(0, 160));
+    };
+    const addCred = (rec) => {
+      const key = [rec.type, rec.user || "", rec.pass || "", rec.where || ""].join("|");
+      if (!credMap.has(key)) credMap.set(key, { ...rec, count: 0 });
+      credMap.get(key).count++;
+    };
+    const addPath = (path, kind, detail = "") => {
+      const key = String(path || "").trim();
+      if (!key || key === "/") return;
+      if (!pathMap.has(key)) pathMap.set(key, { path: key, kinds: new Set(), count: 0, detail });
+      const e = pathMap.get(key);
+      e.count++;
+      const ks = Array.isArray(kind) ? kind : (kind ? [kind] : []);
+      for (const k of ks) if (k) e.kinds.add(k);
+      if (detail && !e.detail) e.detail = detail;
+    };
+    const addFlag = (text) => {
+      if (!text) return;
+      const m = String(text).match(INTEL_FLAG_RE);
+      if (m) for (const f of m) flagSet.add(f);
+    };
+
+    /* ---- 1) HTTP 交换解析 ---- */
+    for (const s of streams.values()) {
+      const otherEndpoint = s.key.split("|").find((x) => x !== s.client) || s.client;
+      for (const [reqDir, resDir] of [["c2s", "s2c"], ["s2c", "c2s"]]) {
+        const reqBuf = s.pieces[reqDir], resBuf = s.pieces[resDir];
+        if (!reqBuf.length) continue;
+        const reqs = httpMessages(reqBuf).filter((m) => m.kind === "req");
+        if (!reqs.length) continue;
+        const ress = resBuf.length ? httpMessages(resBuf).filter((m) => m.kind === "res") : [];
+        const reqSrcEp = reqDir === "c2s" ? s.client : otherEndpoint;
+        const reqDstEp = reqDir === "c2s" ? otherEndpoint : s.client;
+        const clientIp = reqSrcEp.replace(/:\d+$/, "");
+        const serverIp = reqDstEp.replace(/:\d+$/, "");
+        const dstPort = Number((reqDstEp.match(/:(\d+)$/) || [])[1] || 0);
+        for (let i = 0; i < reqs.length; i++) {
+          const rq = reqs[i], rs = ress[i] || null;
+          const parts = intelUrlParts(rq.path);
+          const reqText = await intelBodyText(rq);
+          const resText = rs ? await intelBodyText(rs) : "";
+          const ct = (rq.headers["content-type"] || "").split(";")[0].trim();
+          const bp = intelFormPairs(reqText, rq.headers["content-type"] || "");
+          const pairs = [...parts.pairs, ...bp.pairs];
+          const ua = rq.headers["user-agent"] || "";
+          const hostHdr = (rq.headers.host || "").split(":")[0];
+          const host = rq.headers.host || hostHdr || serverIp;
+          const scheme = dstPort === 443 || dstPort === 8443 ? "https" : "http";
+          const fullUrl = /^https?:\/\//i.test(rq.path) ? rq.path : `${scheme}://${host}${rq.path}`;
+          const ex = {
+            src: clientIp, method: rq.method, rawPath: rq.path, path: parts.path, decodedPath: parts.decodedPath,
+            queryDecoded: parts.queryDecoded, pairs, files: bp.files, scheme, host, fullUrl, ua, ct,
+            reqHeaders: rq.headers, resHeaders: rs ? rs.headers : {}, status: rs ? rs.status : 0,
+            reqText, resText, reqLen: rq.body.length, resLen: rs ? rs.body.length : 0,
+          };
+          ex.tags = intelUrlTags(ex);
+
+          // 网址聚合
+          const ukey = `${ex.method} ${host.toLowerCase()}${ex.decodedPath}`;
+          if (!urlMap.has(ukey)) {
+            urlMap.set(ukey, {
+              method: ex.method, host, fullUrl: ex.fullUrl, decodedPath: ex.decodedPath,
+              count: 0, statuses: new Set(), srcs: new Set(), tags: new Set(), samples: [],
+            });
+          }
+          const u = urlMap.get(ukey);
+          u.count++; for (const t of ex.tags) u.tags.add(t); if (ex.status) u.statuses.add(ex.status); u.srcs.add(ex.src);
+          if (ex.pairs.length) {
+            const interesting = ex.pairs.filter(([k]) => /^(cmd|exec|command|shell|z0|z1|pass|password|pwd|user|username|login|account|file|path|filename|url|id|q|query|search|code)$/i.test(k));
+            const show = (interesting.length ? interesting : ex.pairs).slice(0, 6)
+              .map(([k, v]) => `${k}=${String(v).replace(/[\r\n]+/g, " ").slice(0, 120)}`).join("&");
+            if (show && !u.samples.includes(show) && u.samples.length < 3) u.samples.push(show);
+          }
+
+          // 工具 / 攻击手法
+          for (const [name, kind, re] of INTEL_TOOL_UA) {
+            if (re.test(ua)) addTool(name, kind, `UA: ${ua.slice(0, 120)}`);
+          }
+          const hayTool = `${ex.rawPath}\n${ex.queryDecoded}\n${ex.reqText.slice(0, 20000)}\n${(ex.reqHeaders.referer || "")}`;
+          for (const [name, kind, re] of INTEL_TOOL_TEXT) {
+            if (re.test(hayTool)) addTool(name, kind, `载荷命中 ${name} 特征`);
+          }
+          for (const [label, re] of INTEL_ATTACKS) {
+            const hay = label === "路径穿越 / 文件包含"
+              ? ex.decodedPath + " " + ex.queryDecoded
+              : ex.queryDecoded + "\n" + ex.reqText.slice(0, 20000);
+            if (re.test(hay)) addAttack(label, ex.method + " " + ex.decodedPath);
+          }
+          if (ex.tags.includes("疑似 WebShell 通信") || ex.tags.includes("WebShell 代码 / 通信")) addAttack("WebShell 通信", `${ex.method} ${ex.decodedPath}`);
+          if (ex.tags.includes("疑似 WebShell 地址")) addAttack("疑似 WebShell 落地/访问", ex.decodedPath);
+
+          // 文件 / 路径
+          if (ex.decodedPath && ex.decodedPath !== "/") {
+            let pkind = [];
+            if (ex.tags.includes("疑似 WebShell 通信") || ex.tags.includes("疑似 WebShell 地址")) pkind.push("WebShell 地址");
+            if (ex.tags.includes("敏感文件 / 配置探测") || ex.tags.includes("路径穿越 / 文件读取")) pkind.push("敏感文件 / 路径穿越");
+            if (ex.tags.includes("文件上传")) pkind.push("上传接口");
+            if (ex.tags.includes("文件下载 / 文档")) pkind.push("下载 / 文档");
+            if (ex.tags.includes("动态脚本")) pkind.push("动态脚本");
+            if (!pkind.length && !ex.tags.includes("静态资源")) pkind.push("访问路径");
+            if (pkind.length) addPath(ex.decodedPath, pkind, `${ex.method} ${ex.status || ""}`);
+          }
+          for (const f of ex.files) addPath(f.name, "上传文件名", `${ex.method} ${ex.decodedPath}`);
+          for (const [k, v] of ex.pairs) {
+            if (/^(file|path|filename|dir|folder|filepath)$/i.test(k) && /[\\/]/.test(v)) addPath(v, "参数指定文件路径", ex.decodedPath);
+          }
+          const scanText = `${ex.decodedPath}\n${ex.queryDecoded}\n${ex.reqText.slice(0, 30000)}\n${ex.resText.slice(0, 30000)}`;
+          for (const m of scanText.matchAll(INTEL_PATH_RE)) {
+            const pth = m[0].slice(0, 220);
+            if (/(?:\/etc\/(?:passwd|shadow)|\/web\.config|\/wp-config|\.ssh\/id_rsa|\/var\/www|\/wwwroot|\/uploads?\/|\\windows\\|\\inetpub\\|flag)/i.test(pth)) {
+              const extra = [];
+              if (/\/etc\/(?:passwd|shadow)|id_rsa|web\.config|wp-config|\.env|\.git/i.test(pth)) extra.push("系统 / 敏感文件");
+              if (/uploads?\/|shell|webshell|cmd|eval|backdoor/i.test(pth)) extra.push("可疑 WebShell / 上传路径");
+              if (/\/(?:var\/www|wwwroot|htdocs|inetpub|home)\//i.test(pth)) extra.push("站点根目录 / 主机路径");
+              addPath(pth, ["载荷 / 回显中提及", ...extra], ex.decodedPath);
+            }
+          }
+          // flag
+          addFlag(scanText);
+
+          // 凭据：Basic / Bearer / 表单 / 查询参数
+          const auth = ex.reqHeaders.authorization || "";
+          const bm = auth.match(/^Basic\s+(.+)$/i);
+          if (bm) {
+            const t = bytesStr(intelB64Bytes(bm[1]));
+            const ci = t.indexOf(":");
+            if (ci > 0) addCred({ type: "HTTP Basic", user: t.slice(0, ci), pass: t.slice(ci + 1), where: ex.fullUrl, src: ex.src, status: ex.status, extra: "" });
+          } else if (/^Bearer\s+/i.test(auth)) {
+            tokenSet.add(`Bearer ${auth.slice(7, 90)}${auth.length > 90 ? "…" : ""}`);
+          }
+          const cr = intelCredsFromPairs(pairs);
+          if (cr.pass) {
+            const sc = ex.resHeaders["set-cookie"];
+            const ok = (ex.status === 302 || ex.status === 301 || ex.status === 200) && sc ? "响应 Set-Cookie（疑似登录成功）" : "";
+            addCred({ type: "HTTP 表单 / 参数", user: cr.user, pass: cr.pass, where: `${ex.method} ${ex.fullUrl}`, src: ex.src, status: ex.status, extra: ok });
+            const agKey = `${ex.src}|${ex.decodedPath}`;
+            if (!attemptGroups.has(agKey)) attemptGroups.set(agKey, { src: ex.src, path: ex.decodedPath, count: 0, users: new Set(), passes: new Set(), statuses: new Set(), ok: false });
+            const g = attemptGroups.get(agKey);
+            g.count++; g.users.add(cr.user); g.passes.add(cr.pass); if (ex.status) g.statuses.add(ex.status); if (ok) g.ok = true;
+          }
+          if (ex.resHeaders["set-cookie"]) {
+            const ck = String(ex.resHeaders["set-cookie"]).split(";")[0].slice(0, 140);
+            if (cookieSet.size < 12) cookieSet.add(ck);
+          }
+
+          // 命令与回显
+          for (const [k, v] of ex.pairs) {
+            if (/^(cmd|exec|command|shell|query|code|run|system)$/i.test(k) && String(v).trim()) {
+              const out = ex.resText.replace(/\s+/g, " ").trim().slice(0, 240);
+              cmdRecords.push({ cmd: String(v).slice(0, 300), src: ex.src, url: `${ex.method} ${ex.decodedPath}`, out });
+            }
+          }
+          // 下载文件名
+          if (ex.resHeaders["content-disposition"]) {
+            const fm = String(ex.resHeaders["content-disposition"]).match(/filename\*?=(?:UTF-8''|"?)([^";\r\n]+)/i);
+            if (fm) addPath(intelDecode(fm[1].replace(/"/g, "")), "响应下载文件名", ex.decodedPath);
+          }
+          if (ex.tags.includes("文件下载 / 文档")) fileSet.add(`${ex.decodedPath}${ex.resLen ? `（${fmtSize(ex.resLen)}）` : ""}`);
+        }
+      }
+    }
+
+    /* ---- 2) 明文协议凭据 + 明文命令（FTP / Telnet / POP3 / IMAP / SMTP / Redis） ---- */
+    for (const s of streams.values()) {
+      const ports = [s.sport, s.dport];
+      const has = (...ps) => ps.some((x) => ports.includes(x));
+      const firstSrcIsClient = s.sport > s.dport;
+      const clientIp = (firstSrcIsClient ? s.src : s.dst) || "";
+      const c2 = intelClean(s.pieces.c2s.subarray(0, 200000));
+      const s2 = intelClean(s.pieces.s2c.subarray(0, 200000));
+      const combined = c2 + "\n" + s2;
+      // 按抓包时间顺序拼接双向载荷：Telnet 的「提示 → 输入 → 密码提示 → 输入」必须按真实先后读
+      const chrono = s.packets.map(({ d }) => (d && d.payload ? intelClean(d.payload) : "")).join("");
+      addFlag(combined + "\n" + chrono);
+      // FTP / POP3
+      if (has(21, 110)) {
+        let user = "";
+        for (const line of combined.split(/\r?\n/)) {
+          const u = line.match(/^\s*USER\s+(.+?)\s*$/i);
+          if (u) user = u[1];
+          const p = line.match(/^\s*PASS\s+(.+?)\s*$/i);
+          if (p) addCred({ type: has(21) ? "FTP" : "POP3", user, pass: p[1], where: s.key, src: clientIp, status: 0, extra: "" });
+        }
+      }
+      // Telnet（23）或文本里出现明确提示：用时间序文本，避免把 prompt 和下一次输入拼错
+      if (has(23) || /login\s*[:：]/i.test(chrono)) {
+        const mU = chrono.match(/(?:login|username)\s*[:：]\s*([^\r\n]*)/i);
+        const mP = chrono.match(/password\s*[:：]\s*([^\r\n]*)/i);
+        if (mU || mP) {
+          let user = mU ? mU[1].replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trim().split(/\s+/)[0] : "";
+          let pass = mP ? mP[1].trim().split(/\s+/)[0] : "";
+          if (user || pass) addCred({ type: has(23) ? "Telnet" : "明文登录", user, pass, where: s.key, src: clientIp, status: 0, extra: "" });
+        }
+      }
+      // IMAP LOGIN（同行三参数：tag LOGIN user pass）
+      for (const m of combined.matchAll(/(?:^|\r?\n)[A-Za-z0-9.]{1,12}[ \t]+LOGIN[ \t]+(\S+)[ \t]+(\S+)[ \t]*(?=\r?\n|$)/gi)) {
+        addCred({ type: "IMAP", user: m[1].replace(/^"|"$/g, ""), pass: m[2].replace(/^"|"$/g, ""), where: s.key, src: clientIp, status: 0, extra: "" });
+      }
+      // SMTP AUTH PLAIN / LOGIN
+      for (const m of combined.matchAll(/AUTH\s+PLAIN\s+([A-Za-z0-9+/=]+)/gi)) {
+        const t = bytesStr(intelB64Bytes(m[1]));
+        const ps = t.split("\u0000");
+        if (ps.length >= 3) addCred({ type: "SMTP AUTH PLAIN", user: ps[ps.length - 2], pass: ps[ps.length - 1], where: s.key, src: clientIp, status: 0, extra: "" });
+      }
+      if (/AUTH\s+LOGIN/i.test(combined)) {
+        const lines = combined.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        const idx = lines.findIndex((x) => /AUTH\s+LOGIN/i.test(x));
+        if (idx >= 0) {
+          const u = lines[idx + 1] && /^[A-Za-z0-9+/=]{4,}$/.test(lines[idx + 1]) ? bytesStr(intelB64Bytes(lines[idx + 1])) : "";
+          const p = lines[idx + 2] && /^[A-Za-z0-9+/=]{4,}$/.test(lines[idx + 2]) ? bytesStr(intelB64Bytes(lines[idx + 2])) : "";
+          if (u || p) addCred({ type: "SMTP AUTH LOGIN", user: u, pass: p, where: s.key, src: clientIp, status: 0, extra: "" });
+        }
+      }
+      // Redis AUTH
+      if (has(6379) || /(?:^|\r?\n)AUTH\s+/i.test(combined)) {
+        const m = combined.match(/AUTH\r?\n\$\d+\r?\n([^\r\n]+)/i) || combined.match(/(?:^|\r?\n)AUTH\s+([^\s\r\n]+)/i);
+        if (m) addCred({ type: "Redis AUTH", user: "", pass: m[1], where: s.key, src: clientIp, status: 0, extra: "" });
+      }
+      // 明文命令关键字（Telnet shell / Redis keys / 自定义）
+      if (has(23)) {
+        for (const line of combined.split(/\r?\n/)) {
+          const t = line.trim();
+          if (t.length > 2 && t.length < 300 && /^(?:cat|ls|id|whoami|uname|pwd|cd|wget|curl|nc|bash|sh|chmod|rm|ps|ifconfig|ip|ping|flag|find|grep|python|perl)\b/i.test(t)) {
+            if (cmdRecords.length < 60 && !cmdRecords.some((c) => c.cmd === t)) cmdRecords.push({ cmd: t, src: clientIp, url: "Telnet", out: "" });
+          }
+        }
+      }
+    }
+
+    /* ---- 3) 扫描 / 爆破行为 ---- */
+    for (const [k, g] of attemptGroups) {
+      if ((g.passes.size >= 5 || g.count >= 8) && g.passes.size > 1) {
+        addAttack("口令爆破 / 撞库", `${g.src} → ${g.path}：${g.count} 次 / ${g.passes.size} 个不同口令`);
+        addTool("疑似口令爆破（Hydra / Burp Intruder / 自写脚本）", "口令爆破", `${g.src} 对 ${g.path} 提交 ${g.count} 次，候选口令 ${[...g.passes].slice(0, 10).join(", ")}`);
+        noteSet.add(`爆破目标 ${g.path}（来源 ${g.src}，${g.count} 次尝试，${g.passes.size} 个口令${g.ok ? "，疑似已成功" : ""}）`);
+      }
+    }
+    // 同一来源大量 404 路径
+    const src404 = new Map(), srcAll = new Map();
+    for (const u of urlMap.values()) {
+      for (const ip of u.srcs) {
+        srcAll.set(ip, (srcAll.get(ip) || 0) + 1);
+        if (u.statuses.has(404)) src404.set(ip, (src404.get(ip) || 0) + 1);
+      }
+    }
+    for (const [ip, n404] of src404) {
+      if (n404 >= 10) {
+        addAttack("目录 / 路径枚举", `${ip} 触发 ${n404} 个不同的 404 路径`);
+        addTool("目录扫描工具（dirsearch / 御剑 / 自写脚本）", "目录 / 路径爆破", `${ip} 的 404 路径 ${n404} 条`);
+      }
+    }
+
+    /* ---- 4) DNS / TLS / 主机 / 非 HTTP 端口 ---- */
+    for (const { d } of decoded) {
+      if (d.proto === "UDP" && (d.sport === 53 || d.dport === 53)) {
+        const q = dnsName(d.payload);
+        if (q && q.isQuery && q.name) dnsNames.set(q.name, (dnsNames.get(q.name) || 0) + 1);
+      }
+    }
+    const longDns = [...dnsNames.keys()].filter((n) => n.split(".")[0].length > 30);
+    if (longDns.length >= 8) addAttack("DNS 隧道嫌疑", `${longDns.length} 个超长子域，例：${longDns[0].slice(0, 100)}`);
+
+    const snis = new Set();
+    for (const s of streams.values()) {
+      const buf = concatBytes(s.pieces.c2s, s.pieces.s2c);
+      if (buf.length < 6) continue;
+      let hasTls = false;
+      for (let i = 0; i + 5 < Math.min(buf.length, 2048); i++) {
+        if (buf[i] === 22 && buf[i + 1] === 3 && buf[i + 2] <= 4) { hasTls = true; break; }
+      }
+      if (!hasTls) continue;
+      const t = parseTlsStream(buf.subarray(0, Math.min(buf.length, 65536)));
+      if (t.client && t.client.sni) snis.add(t.client.sni);
+      for (const c of t.certs || []) if (c.cn) snis.add(c.cn);
+    }
+
+    const hostMap = new Map();
+    for (const { pkt, d } of decoded) {
+      if (!d || !d.src) continue;
+      const len = pkt.origLen || pkt.data.length;
+      for (const [ip, sp, dp] of [[d.src, d.sport, d.dport], [d.dst, d.dport, d.sport]]) {
+        if (!ip) continue;
+        if (!hostMap.has(ip)) hostMap.set(ip, { ip, pkts: 0, bytes: 0, ports: new Set() });
+        const h = hostMap.get(ip);
+        h.pkts++; h.bytes += len;
+        if (sp && sp < 65536) h.ports.add(sp);
+      }
+    }
+    const hosts = [...hostMap.values()].sort((a, b) => b.bytes - a.bytes);
+
+    /* ---- 汇总评级 ---- */
+    let score = 0;
+    const verdictBits = [];
+    if (attackMap.has("WebShell 通信") || attackMap.has("疑似 WebShell 落地/访问") || [...toolMap.values()].some((t) => /WebShell/.test(t.kind))) { score += 4; verdictBits.push("WebShell 通信"); }
+    if (attackMap.has("SQL 注入") || attackMap.has("XSS 跨站脚本") || attackMap.has("路径穿越 / 文件包含") || attackMap.has("命令注入")) { score += 2; verdictBits.push("主动攻击载荷"); }
+    if (credMap.size) { score += 2; verdictBits.push(`明文口令 ${credMap.size} 组`); }
+    if (attackMap.has("口令爆破 / 撞库")) { score += 2; verdictBits.push("口令爆破"); }
+    if ([...toolMap.values()].some((t) => /sqlmap|Nmap|Masscan|Nikto|Nuclei|xray|AWVS|Nessus|Hydra|Metasploit|Cobalt/i.test(t.name))) { score += 2; verdictBits.push("扫描/利用工具"); }
+    if ([...pathMap.values()].some((x) => x.kinds.has("敏感文件 / 路径穿越"))) { score += 1; verdictBits.push("敏感路径访问"); }
+    if (flagSet.size) { score += 1; verdictBits.push("发现 flag"); }
+    if ([...urlMap.values()].some((u) => u.statuses.has(404))) { score += 1; }
+    const verdict = score >= 5 ? "★★★ 高危（高度疑似攻击流量）" : score >= 2 ? "★★ 可疑（存在攻击或敏感痕迹）" : "★ 常规（未见明显攻击行为）";
+
+    /* ---- 渲染 ---- */
+    const short = (s, n = 180) => { const t = String(s).replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
+    const lines = [];
+    const t0 = cap.packets[0]?.ts || 0, t1 = cap.packets[cap.packets.length - 1]?.ts || 0;
+    lines.push(`流量情报速览：${ctx.name || ""}　${fmtSize(bytes.length)}　${cap.format} / 链路 ${cap.linktype}`);
+    lines.push(`总评：${verdict}${verdictBits.length ? "　依据：" + [...new Set(verdictBits)].join("、") : ""}`);
+    lines.push(`概览：包数 ${cap.packets.length}　时间 ${fmtTime(t0)} ~ ${fmtTime(t1)}（${((t1 - t0) / 1000).toFixed(1)}s）　主机 ${hostMap.size}　TCP 流 ${streams.size}　网址 ${urlMap.size} 个　明文凭据 ${credMap.size} 组　工具指纹 ${toolMap.size} 个`);
+
+    // 一、网址
+    let urls = [...urlMap.values()];
+    if (!showAll) urls = urls.filter((u) => ![...u.tags].every((t) => t === "静态资源"));
+    urls.sort((a, b) => {
+      const ra = Math.max(...[...a.tags].map((t) => t.includes("WebShell") || t.includes("注入") || t.includes("穿越") || t.includes("命令") || t.includes("敏感") ? 3 : /登录|上传|后台/.test(t) ? 2 : t === "静态资源" ? 0 : 1));
+      const rb = Math.max(...[...b.tags].map((t) => t.includes("WebShell") || t.includes("注入") || t.includes("穿越") || t.includes("命令") || t.includes("敏感") ? 3 : /登录|上传|后台/.test(t) ? 2 : t === "静态资源" ? 0 : 1));
+      return rb - ra || b.count - a.count;
+    });
+    lines.push("", `【一】访问网址及含义（${urls.length} 个${showAll ? "" : "，已隐藏纯静态资源；参数 all=true 看全部"}）`);
+    if (!urls.length) lines.push("  未提取到 HTTP 明文网址（可能全为 TLS；可用「TLS 指纹与证书」看 SNI）");
+    for (const u of urls.slice(0, max)) {
+      const st = u.statuses.size ? `  ← ${[...u.statuses].join("/")}` : "";
+      const srcs = [...u.srcs].slice(0, 3).join(",");
+      lines.push(`  [${[...u.tags].join(" / ")}] ${u.method} ${short(u.fullUrl, 220)}${st}  ×${u.count}${srcs ? "  源 " + srcs : ""}`);
+      if (u.samples.length) lines.push(`      参数：${u.samples.map((x) => short(x, 150)).join("  ;  ")}`);
+    }
+    if (urls.length > max) lines.push(`  … 还有 ${urls.length - max} 个（调大 max 查看）`);
+
+    // 二、文件路径
+    const paths = [...pathMap.values()].sort((a, b) => {
+      const rank = (x) => x.kinds.has("WebShell 地址") ? 5 : x.kinds.has("敏感文件 / 路径穿越") ? 4 : x.kinds.has("上传文件名") ? 3 : x.kinds.has("载荷 / 回显中提及") ? 3 : x.kinds.has("响应下载文件名") ? 2 : 1;
+      return rank(b) - rank(a) || b.count - a.count;
+    });
+    lines.push("", `【二】入侵 / 涉及的文件地址（${paths.length} 处）`);
+    if (!paths.length) lines.push("  未提取到文件路径（没有 HTTP 路径、上传文件名或命令回显路径）");
+    for (const x of paths.slice(0, max)) {
+      const mark = x.kinds.has("WebShell 地址") || x.kinds.has("敏感文件 / 路径穿越") || x.kinds.has("载荷 / 回显中提及") ? "★" : "·";
+      lines.push(`  ${mark} ${short(x.path, 200)}  [${[...x.kinds].join(" / ")}]  ×${x.count}${x.detail ? "  " + short(x.detail, 80) : ""}`);
+    }
+    if (paths.length > max) lines.push(`  … 还有 ${paths.length - max} 处`);
+
+    // 三、工具
+    const tools = [...toolMap.values()].sort((a, b) => b.count - a.count);
+    const attacks = [...attackMap.values()].sort((a, b) => b.count - a.count);
+    lines.push("", `【三】入侵工具 / 攻击手法（工具 ${tools.length} 个，手法 ${attacks.length} 类）`);
+    if (!tools.length && !attacks.length) lines.push("  未命中已知工具 UA / 载荷指纹（可能是自研脚本或正常业务）");
+    for (const t of tools.slice(0, 12)) {
+      lines.push(`  ★ ${t.name}（${t.kind}） ×${t.count}${t.evidence.size ? "  证据：" + [...t.evidence].map((x) => short(x, 100)).join("；") : ""}`);
+    }
+    for (const a of attacks.slice(0, 12)) {
+      lines.push(`  · ${a.label} ×${a.count}${a.evidence.size ? "  例：" + [...a.evidence].map((x) => short(x, 90)).join("；") : ""}`);
+    }
+    if (noteSet.size) lines.push("  " + [...noteSet].slice(0, 8).join("；"));
+
+    // 四、口令
+    const creds = [...credMap.values()].sort((a, b) => {
+      const rank = (c) => /HTTP Basic/.test(c.type) ? 3 : /Telnet|FTP|SMTP|IMAP|Redis/.test(c.type) ? 3 : 2;
+      return rank(b) - rank(a) || b.count - a.count;
+    });
+    lines.push("", `【四】口令 / 凭据（${creds.length} 组）`);
+    if (!creds.length) lines.push("  未发现明文口令（检查是否全走 TLS，或仅 Cookie/Token）");
+    for (const c of creds.slice(0, max)) {
+      const u = c.user ? `用户 ${c.user}` : "用户 (空)";
+      const p = c.pass ? `口令 ${c.pass}` : "口令 (空)";
+      lines.push(`  ★ [${c.type}] ${u}  ${p}${c.status ? `  响应 ${c.status}` : ""}${c.extra ? `  ${c.extra}` : ""}`);
+      lines.push(`      位置：${short(c.where, 180)}${c.src ? "  来源 " + c.src : ""}${c.count > 1 ? `  ×${c.count}` : ""}`);
+    }
+    if (tokenSet.size) lines.push("  Token：" + [...tokenSet].slice(0, 6).join(" | "));
+    if (cookieSet.size) lines.push("  Cookie/会话：" + [...cookieSet].slice(0, 8).join(" | "));
+
+    // 五、更多
+    lines.push("", "【五】更多情报");
+    if (flagSet.size) lines.push(`  ★ Flag（${flagSet.size} 个）：${[...flagSet].join("  |  ")}`);
+    if (cmdRecords.length) {
+      const uniq = [];
+      const seen = new Set();
+      for (const c of cmdRecords) {
+        const k = c.src + "|" + c.cmd;
+        if (seen.has(k)) continue; seen.add(k); uniq.push(c);
+      }
+      lines.push(`  ★ 命令 / 执行参数（${uniq.length} 条）：`);
+      for (const c of uniq.slice(0, 12)) {
+        lines.push(`      $ ${short(c.cmd, 160)}${c.out ? "  → " + short(c.out, 160) : ""}  （${short(c.url, 60)}${c.src ? " / " + c.src : ""}）`);
+      }
+    }
+    if (fileSet.size) lines.push(`  下载 / 文档：${[...fileSet].slice(0, 12).join("、")}`);
+    for (const x of paths.filter((y) => y.kinds.has("上传文件名")).slice(0, 8)) lines.push(`  上传文件：${short(x.path, 120)}`);
+    if (dnsNames.size) {
+      const dn = [...dnsNames.entries()].sort((a, b) => b[1] - a[1]);
+      lines.push(`  DNS 查询：${dnsNames.size} 个域名${longDns.length ? `（其中 ${longDns.length} 个超长子域，疑似隧道）` : ""}：${dn.slice(0, 6).map(([n, c]) => `${n}${c > 1 ? "×" + c : ""}`).join("、")}`);
+    }
+    if (snis.size) lines.push(`  TLS SNI / 证书域名：${[...snis].slice(0, 10).join("、")}`);
+    if (hosts.length) {
+      lines.push("  主要主机：" + hosts.slice(0, 8).map((h) => `${h.ip}(${h.pkts}包/${fmtSize(h.bytes)}${h.ports.size ? "/端口 " + [...h.ports].slice(0, 6).join(",") : ""})`).join("  "));
+    }
+    const notes = [];
+    if (attackMap.has("口令爆破 / 撞库")) notes.push("已发现疑似口令爆破，成功凭据可能已在第四部分");
+    if ([...urlMap.values()].some((u) => [...u.tags].some((t) => t.includes("WebShell")))) notes.push("存在 WebShell 地址/通信，建议看「WebShell 流量解密」或「HTTP 对象提取」");
+    if (flagSet.size) notes.push("flag 已直接出现，可直接提交");
+    if (notes.length) lines.push("  → " + notes.join("；"));
+
+    if (p.all || (!urls.length && !paths.length && !creds.length && !tools.length && !attacks.length)) {
+      lines.push("", "提示：若怀疑是加密 WebShell / TLS，可用「WebShell 流量识别」「TLS 指纹与证书」；需要正文原样导出用「传输对象导出」。");
+    }
+    return { text: lines.join("\n") };
+  },
+});
+
+
 /* ================= 9. 一把梭 ================= */
 register({
   id: "pcap-autopilot",
   cat: "traffic",
   name: "流量一把梭（自动分流）",
-  desc: "一次跑完主机画像、明文协议、HTTP 对象、DNS 隧道、ICMP、USB、TLS 元数据，按「有货」程度排序给结论与下一步。",
+  desc: "一次跑完情报速览（网址/文件/工具/口令）、主机画像、明文协议、HTTP 对象、DNS 隧道、ICMP、USB、TLS 元数据，按「有货」程度排序给结论与下一步。",
   tags: ["hot"],
   kind: "file",
   params: [],
@@ -955,6 +1614,25 @@ register({
     const { streams, decoded } = buildStreams(cap.packets, cap.linktype);
     const findings = [];
     const add = (score, title, detail) => findings.push({ score, title, detail });
+
+    // 情报速览（pcap-intel）：把网址含义 / 文件地址 / 工具 / 口令直接并进一把梭，避免只给协议计数
+    let intelBody = "";
+    try {
+      const intelOp = getOp("pcap-intel");
+      if (intelOp) {
+        const r = await intelOp.runFile(bytes, { max: 8, all: false }, ctx);
+        const its = String((r && r.text) || "").split("\n");
+        if (its.length > 2) {
+          const verdict = its.find((x) => x.startsWith("总评：")) || "";
+          const cut = its.findIndex((x) => x.startsWith("提示：") && /WebShell|TLS/.test(x));
+          intelBody = its.slice(1, cut > 0 ? cut : undefined).join("\n").trim();
+          const v = verdict.replace(/^总评：/, "");
+          if (/★★★/.test(verdict)) add(10, "情报速览", v);
+          else if (/★★/.test(verdict)) add(5, "情报速览", v);
+          else add(1, "情报速览", v || "未见明显攻击痕迹");
+        }
+      }
+    } catch (e) { /* 情报速览失败不影响分流结论 */ }
 
     // 协议分布
     const proto = new Map();
@@ -1041,19 +1719,23 @@ register({
     if (scan.length) add(7, "扫描行为", `${scan.length} 个源触达 ≥12 个端口：${scan.slice(0, 3).map(([ip, s]) => ip + "(" + s.size + ")").join(" ")}`);
 
     findings.sort((a, b) => b.score - a.score);
-    const OPNEXT = { "扫描行为": "扫描 / 爆破识别", "明文 HTTP": "HTTP 对象提取（字节级用「传输对象导出」）", "明文凭据": "明文协议凭据", "DNS 隧道嫌疑": "DNS 隧道还原", "ICMP": "ICMP 载荷 / 隧道", "USB 抓包": "USB HID 键盘还原 / USB 鼠标轨迹还原", "TLS": "TLS 指纹与证书" };
+    const OPNEXT = { "情报速览": "上方「关键信息速览」已直接列出（要更多条目单独跑「流量情报速览」并调大 max）", "扫描行为": "扫描 / 爆破识别", "明文 HTTP": "HTTP 对象提取（字节级用「传输对象导出」）", "明文凭据": "明文协议凭据", "DNS 隧道嫌疑": "DNS 隧道还原", "ICMP": "ICMP 载荷 / 隧道", "USB 抓包": "USB HID 键盘还原 / USB 鼠标轨迹还原", "TLS": "TLS 指纹与证书" };
     const next = findings.filter((f) => f.score >= 5).map((f) => `  · ${f.title} → ${OPNEXT[f.title] || "见该操作"}`);
 
-    return {
-      text: [
-        `流量一把梭：${ctx.name || ""}　${fmtSize(bytes.length)}`,
-        "",
-        ...findings.map((f) => `[${f.score >= 6 ? "★" : f.score >= 4 ? "·" : " "}] ${f.title}：${f.detail}`),
-        "",
-        next.length ? "建议下一步：\n" + next.join("\n") : "没有明显强特征，建议手工按「套路手册 · 流量分析」逐步过一遍。",
-        "",
-        "顺序建议：pcap-host 画像 → 明文凭据 → 对象导出 → DNS/ICMP/隐蔽信道 → TLS SNI → WebShell。",
-      ].join("\n"),
-    };
+    const out = [
+      `流量一把梭：${ctx.name || ""}　${fmtSize(bytes.length)}`,
+      "",
+    ];
+    if (intelBody) {
+      out.push("━━ 关键信息速览（网址 / 文件 / 工具 / 口令）━━", intelBody, "", "━━ 自动分流结论 ━━");
+    }
+    out.push(
+      ...findings.map((f) => `[${f.score >= 6 ? "★" : f.score >= 4 ? "·" : " "}] ${f.title}：${f.detail}`),
+      "",
+      next.length ? "建议下一步：\n" + next.join("\n") : "没有明显强特征，建议手工按「套路手册 · 流量分析」逐步过一遍。",
+      "",
+      "顺序建议：流量情报速览（网址/文件/工具/口令）→ pcap-host 画像 → 明文凭据 → 对象导出 → DNS/ICMP/隐蔽信道 → TLS SNI → WebShell。",
+    );
+    return { text: out.join("\n") };
   },
 });

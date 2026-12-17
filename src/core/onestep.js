@@ -16,7 +16,7 @@
 import { getOp, register } from "./registry.js";
 import { runOp } from "./run.js";
 import { detectFile } from "./dropfile.js";
-import { esc, fmtSize } from "./util.js";
+import { esc, fmtSize, bytesFromBase64, hexOf } from "./util.js";
 import { detectBuddha } from "./buddha.js";
 
 /* ================= 判决层 ================= */
@@ -99,6 +99,8 @@ function subKind(bytes, name = "") {
   if (h.startsWith("4d5a")) return "pe";
   if (h.startsWith("7f454c46")) return "elf";
   if (h.startsWith("494433")) return "mp3";
+  // 无 ID3 的裸 MP3：帧同步 0xFFE? + layer=01(III)
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0 && (bytes[1] & 0x06) === 0x02) return "mp3";
   if (h.startsWith("664c6143")) return "flac";
   if (h.startsWith("4f676753")) return "ogg";
   if (h.startsWith("fff1") || h.startsWith("fff9")) return "aac";
@@ -112,6 +114,14 @@ function subKind(bytes, name = "") {
   }
   if (h.startsWith("454c464c495445")) return "memdump";
   if (ext === "pcap" || ext === "pcapng" || ext === "cap") return "pcap";
+  // 文本形态：邮件 .eml / 按键精灵鼠标录制脚本（只看开头 4KB）
+  if (bytes.length >= 8) {
+    let headTxt = "";
+    try { headTxt = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, Math.min(4096, bytes.length))); } catch { headTxt = ""; }
+    const hdrHits = (headTxt.match(/^(?:Received|From|Return-Path|Reply-To|To|Subject|Date|Message-ID|MIME-Version|Content-Type|Authentication-Results|Delivered-To|X-[A-Za-z-]+):/gim) || []).length;
+    if (hdrHits >= 3) return "eml";
+    if (/MoveTo\s+-?\d+\s*,/.test(headTxt)) return "mousescript";
+  }
   return "unknown";
 }
 
@@ -162,20 +172,25 @@ async function runStep(step, bytes, ctx) {
   }
 }
 
-/** 跑一条链，返回步骤结果数组（含 when 过滤与 heavy 体积保护） */
+/**
+ * 跑一条链，返回步骤结果数组（含 when 过滤与 heavy 体积保护）。
+ * step.adopt = true 时，该步产出的第一个文件（如「伪加密修复」的 fixed.zip）会成为
+ * 后续步骤的输入字节——否则修复完的 zip 没法接着解压，一键链等于白修。
+ */
 async function runChain(steps, bytes, ctx, sink) {
   const out = [];
+  let cur = bytes;
   for (const step of steps) {
-    if (step.maxBytes && bytes.length > step.maxBytes) {
-      out.push({ label: step.label || step.op, opId: step.op, state: "skip", ms: 0, text: `（文件 ${fmtSize(bytes.length)} 超过该步上限 ${fmtSize(step.maxBytes)}，已跳过）`, files: [] });
+    if (step.maxBytes && cur.length > step.maxBytes) {
+      out.push({ label: step.label || step.op, opId: step.op, state: "skip", ms: 0, text: `（文件 ${fmtSize(cur.length)} 超过该步上限 ${fmtSize(step.maxBytes)}，已跳过）`, files: [] });
       continue;
     }
     if (typeof step.when === "function") {
       let ok = false;
       try {
         ok = !!step.when({
-          bytes,
-          size: bytes.length,
+          bytes: cur,
+          size: cur.length,
           textOf: (id) => out.find((r) => r.opId === id)?.text || "",
           has: (id) => out.some((r) => r.opId === id && r.state === "ok"),
         });
@@ -186,7 +201,16 @@ async function runChain(steps, bytes, ctx, sink) {
       }
     }
     if (sink) sink(step.label || step.op);
-    out.push(await runStep(step, bytes, ctx));
+    const r = await runStep(step, cur, ctx);
+    if (step.adopt && r.state === "ok" && r.files && r.files.length) {
+      const nf = r.files[0];
+      if (nf && nf.bytes && nf.bytes.length && nf.bytes !== cur) {
+        cur = nf.bytes;
+        r.adopted = nf.name || "fixed";
+        r.text = `${r.text || ""}\n（已采用修复产物 ${r.adopted}（${fmtSize(cur.length)}）作为后续步骤的输入）`;
+      }
+    }
+    out.push(r);
   }
   return out;
 }
@@ -337,19 +361,42 @@ DIRS["one-image"] = {
 DIRS["one-archive"] = {
   name: "压缩包一键解题",
   icon: "package",
-  desc: "ZIP 结构/伪加密 → 中央目录错位重建 → 条目解压 → 内建 7-Zip 清单/解包（RAR·固实·AES 全格式）→ 口令小字典 → 裸流解压 → 尾部雕刻",
+  desc: "ZIP 结构/伪加密 → 伪加密修复 → 中央目录重建 → 条目解压 → 识别到真加密自动爆破（ZipCrypto 字典+6 位/4 位数字；AES/RAR/7z 走内置 7-Zip 字典+数字掩码）→ 内建 7-Zip 清单/解包 → 嵌套/套娃递归解压 → 同质文件分析 / 批量二维码 / 图片时间戳 → 裸流解压 → 尾部雕刻",
   accept: "zip / rar / 7z / gzip",
   steps: ({ sub }) => [
     ...(sub === "zip"
       ? [
           { op: "zip-structure", label: "ZIP 结构 / 伪加密" },
+          {
+            op: "zip-fake-encrypt-fix",
+            label: "伪加密修复（带校验，修好的包接续后续步骤）",
+            adopt: true,
+            when: (c) => /检测到 \d+ 个伪加密/.test(c.textOf("zip-structure")),
+          },
           { op: "zip-cd-rebuild", label: "中央目录重建" },
           { op: "zip-extract", label: "条目解压", params: { preview: 1500 } },
+          // —— 识别到真加密（ZipCrypto）：不等人点，自动按 字典 → 6 位数字 → 4 位数字 爆破，命中即用明文接续 ——
+          {
+            op: "zip-crack",
+            label: "识别到 ZIP 加密 → ZipCrypto 字典自动爆破",
+            params: { max: 800 },
+            adopt: true,
+            when: (c) => /真加密条目 \d+ 个/.test(c.textOf("zip-structure")),
+          },
           {
             op: "zipcrypto-mask",
-            label: "ZipCrypto 6 位数字爆破",
-            params: { charset: "digits", len: 6, max: 3000000 },
-            when: (c) => /加密/.test(c.textOf("zip-structure")) && !/伪加密/.test(c.textOf("zip-structure")),
+            label: "ZipCrypto 6 位数字自动爆破（000000-999999）",
+            params: { charset: "digits", len: 6, max: 1000000 },
+            adopt: true,
+            when: (c) => /真加密条目 \d+ 个/.test(c.textOf("zip-structure")) && !/口令命中/.test(c.textOf("zip-crack")),
+          },
+          {
+            op: "zipcrypto-mask",
+            label: "ZipCrypto 4 位数字自动爆破（0000-9999）",
+            params: { charset: "digits", len: 4, max: 20000 },
+            adopt: true,
+            when: (c) => /真加密条目 \d+ 个/.test(c.textOf("zip-structure"))
+              && !/口令命中/.test(c.textOf("zip-crack")) && !/口令命中/.test(c.textOf("zipcrypto-mask")),
           },
         ]
       : [{ op: "file-identify", label: "格式识别" }]),
@@ -357,12 +404,13 @@ DIRS["one-archive"] = {
     { op: "a7z-extract", label: "7-Zip 解包（内建引擎）", params: { pwd: "", preview: 1200 }, timeout: 120000 },
     {
       op: "a7z-brute",
-      label: "口令小字典爆破",
+      label: "识别到加密 → 口令小字典自动爆破（内置 7-Zip）",
       params: {
         dict: "0\n1\n123\n1234\n12345\n123456\n1234567\n12345678\n123456789\n1234567890\npassword\npasswd\nadmin\nroot\ntoor\nflag\nctf\nqwerty\n111111\n000000\n666666\n888888\nabc123\n1qaz2wsx\nP@ssw0rd\npassword123\nguest\ntest\ntest123\n2023\n2024\n2025\n2026\nflag{123456}\n",
         max: 240,
       },
       timeout: 90000,
+      adopt: true,
       when: (c) => {
         const l = c.textOf("a7z-list");
         const e = c.textOf("a7z-extract");
@@ -370,6 +418,45 @@ DIRS["one-archive"] = {
         const solved = /✔/.test(e) && !/0 字节/.test(e);
         return locked && !solved;
       },
+    },
+    {
+      op: "a7z-brute",
+      label: "数字掩码自动爆破 0000-9999（内置 7-Zip，AES 用）",
+      params: { mask: "?d?d?d?d", max: 10000 },
+      timeout: 180000,
+      adopt: true,
+      when: (c) => {
+        const l = c.textOf("a7z-list");
+        const e = c.textOf("a7z-extract");
+        const locked = /加密|口令|密码/.test(l) || /口令错误|0 字节|头部/.test(e);
+        const solved = /✔/.test(e) && !/0 字节/.test(e);
+        return locked && !solved && !/命中口令/.test(c.textOf("a7z-brute"));
+      },
+    },
+    { op: "zip-nest", label: "嵌套压缩包递归解压（ZIP/AES/RAR/7z）", params: { maxDepth: 6, filenamePwd: true }, timeout: 60000 },
+    {
+      op: "zip-matryoshka",
+      label: "套娃 ZIP 逐层解压（clue 钥匙）",
+      params: { maxDepth: 600 },
+      timeout: 30000,
+      when: (c) => /\.zip\b/i.test(c.textOf("a7z-list")),
+    },
+    {
+      op: "archive-notes",
+      label: "同质文件归档分析（大量 txt）",
+      timeout: 60000,
+      when: (c) => ((c.textOf("a7z-list").match(/\.txt\b/gi) || []).length >= 6),
+    },
+    {
+      op: "qr-batch",
+      label: "批量二维码识别（多图）",
+      timeout: 60000,
+      when: (c) => ((c.textOf("a7z-list").match(/\.(png|jpe?g|gif|bmp|webp)\b/gi) || []).length >= 2),
+    },
+    {
+      op: "imgtime-ascii",
+      label: "图片时间戳转 ASCII",
+      when: (c) => ((c.textOf("a7z-list").match(/\.(png|jpe?g|gif|bmp|webp)\b/gi) || []).length >= 2),
     },
     { op: "zlib-unpack", label: "裸流解压" },
     { op: "carve", label: "内嵌文件雕刻", params: { minSize: 256 } },
@@ -380,9 +467,10 @@ DIRS["one-archive"] = {
 DIRS["one-traffic"] = {
   name: "流量一键解题",
   icon: "globe",
-  desc: "自动分流 → 主机画像 → 明文凭据 → 字节级对象导出 → TLS 指纹 → DNS 隧道 → 扫描识别 → USB HID → WebShell",
+  desc: "情报速览（网址/文件/工具/口令）→ 自动分流 → 主机画像 → 明文凭据 → 字节级对象导出 → TLS 指纹 → DNS 隧道 → 扫描识别 → 自动找 flag → USB HID → WebShell",
   accept: "pcap / pcapng",
   steps: () => [
+    { op: "pcap-intel", label: "流量情报速览（网址 / 文件 / 工具 / 口令）" },
     { op: "pcap-autopilot", label: "流量一把梭" },
     { op: "pcap-hosts", label: "主机画像" },
     { op: "pcap-plaintext", label: "明文协议凭据" },
@@ -390,6 +478,7 @@ DIRS["one-traffic"] = {
     { op: "pcap-tls", label: "TLS 指纹 / 证书" },
     { op: "pcap-dns-tunnel", label: "DNS 隧道还原" },
     { op: "pcap-recon", label: "扫描 / 爆破识别" },
+    { op: "pcap-autoflag", label: "流量自动找 flag" },
     { op: "pcap-usb", label: "USB HID 键盘" },
     {
       op: "pcap-hid-mouse",
@@ -409,7 +498,7 @@ DIRS["one-traffic"] = {
 DIRS["one-log"] = {
   name: "日志一键解题",
   icon: "list",
-  desc: "格式归一化 → 状态码/IP/路径统计 → UA 指纹 → 上传落地外传 → 攻击链时间线 → SSH 认证 → 时间桶直方图",
+  desc: "格式识别/归一化 → 状态码/IP/路径统计 → UA 指纹 → 上传落地外传 → 攻击链时间线 → 取证溯源（嫌疑 IP / 时间线 / IOC）→ SSH 认证 → 时间桶直方图",
   accept: "access.log / auth.log / JSON lines",
   steps: () => [
     { op: "log-format", label: "格式识别 / 归一化" },
@@ -417,6 +506,7 @@ DIRS["one-log"] = {
     { op: "log-ua", label: "UA 指纹 / 自动化" },
     { op: "log-upload", label: "上传 / 落地 / 外传" },
     { op: "log-attack-chain", label: "攻击链重建" },
+    { op: "forensic-trace", label: "取证溯源（嫌疑 IP / 时间线 / IOC）" },
     { op: "log-auth", label: "认证日志 / 爆破" },
     { op: "log-histogram", label: "时间桶直方图" },
     { op: "log-timeline", label: "时间线 / 分帧外传" },
@@ -427,17 +517,20 @@ DIRS["one-log"] = {
 DIRS["one-audio"] = {
   name: "音频一键解题",
   icon: "waves",
-  desc: "结构解析 → LSB 第 0/1 位 → 摩斯提取 → 频谱图（出图）→ 尾部字符串",
+  desc: "结构解析 → MP3Stego 隐写提取（自动口令，解出即报 flag）→ LSB 第 0/1 位 → 摩斯提取 → 频谱图（出图）→ 尾部字符串",
   accept: "wav / mp3 / flac",
   steps: ({ sub }) => [
     ...(sub === "mp3"
-      ? [{ op: "mp3-info", label: "MP3 帧 / ID3" }]
+      ? [
+          { op: "mp3-info", label: "MP3 帧 / ID3" },
+          { op: "mp3stego-extract", label: "MP3Stego 隐写提取（自动口令）", params: { pw: "" } },
+        ]
       : sub === "wav"
         ? [{ op: "wav-info", label: "WAV 结构" }]
         : [{ op: "file-identify", label: "格式识别" }]),
-    { op: "audio-lsb", label: "音频 LSB 第 0 位", params: { bit: 0, ch: "all" } },
-    { op: "audio-lsb", label: "音频 LSB 第 1 位", params: { bit: 1, ch: "all" } },
-    { op: "audio-morse", label: "摩斯自动提取" },
+    { op: "audio-lsb", label: "音频 LSB 第 0 位", params: { bit: 0, ch: "all" }, when: () => sub === "wav" },
+    { op: "audio-lsb", label: "音频 LSB 第 1 位", params: { bit: 1, ch: "all" }, when: () => sub === "wav" },
+    { op: "audio-morse", label: "摩斯自动提取", when: () => sub === "wav" },
     { op: "spectrogram", label: "频谱图", params: { win: "2048", gain: 40, maxHz: 0, resize: 2 }, maxBytes: 40 * 1024 * 1024 },
     { op: "strings", label: "可打印串", params: { min: 6, utf16: true, kw: "flag|ctf|key|pass", limit: 200 } },
   ],
@@ -479,14 +572,17 @@ DIRS["one-doc"] = {
 DIRS["one-file"] = {
   name: "未知文件一键",
   icon: "file",
-  desc: "类型识别 → 区块熵图 → 可打印串 → 内嵌文件雕刻 → PE/ELF 头（按类型）",
+  desc: "类型识别（含 .eml / 鼠标脚本）→ 区块熵图 → 可打印串 → 邮件研判 / 鼠标点阵 → zlib 隐藏数据修复 → 内嵌文件雕刻 → PE/ELF 头（按类型）",
   accept: "任意二进制",
   steps: ({ sub }) => [
     { op: "file-identify", label: "类型识别" },
+    { op: "eml-analyze", label: "钓鱼邮件研判（.eml）", when: () => sub === "eml" },
+    { op: "mouse-script", label: "鼠标录制脚本 → 点阵 PNG", when: () => sub === "mousescript" },
     { op: "entropy-scan", label: "区块熵 / 内嵌" , params: { win: 1024, minSize: 256 }, maxBytes: 96 * 1024 * 1024 },
-    { op: "strings", label: "可打印串", params: { min: 6, utf16: true, kw: "flag|ctf|key|pass|http", limit: 300 } },
+    { op: "strings", label: "可打印串", params: { min: 6, utf16: true, kw: "flag|ctf|key|pass|http|MoveTo", limit: 300 } },
     { op: "pe-info", label: "PE 头", when: () => sub === "pe" },
     { op: "elf-info", label: "ELF 头", when: () => sub === "elf" },
+    { op: "zlib-offset-fix", label: "zlib 偏移 / 隐藏数据修复" },
     { op: "carve", label: "内嵌文件雕刻", params: { minSize: 256 } },
     { op: "hexview", label: "十六进制开头", maxBytes: 8 * 1024 * 1024 },
   ],
@@ -531,6 +627,8 @@ export function routeFile(bytes, name = "") {
   else if (["pdf", "ole", "rtf", "office"].includes(sub)) dir = "one-doc";
   else if (["evtx"].includes(sub)) dir = "one-win";
   else if (sub === "unknown" && d.isText) return { dir: "one-text", sub: "text", label: d.label };
+  if (sub === "eml") return { dir, sub, label: "邮件 .eml" };
+  if (sub === "mousescript") return { dir, sub, label: "按键精灵鼠标录制脚本" };
   return { dir, sub, label: d.label };
 }
 
@@ -626,6 +724,19 @@ register({
 /* ================= 文本一键 ================= */
 
 function looksLike(text, re) { return re.test(String(text || "")); }
+function textPrecheck(src) {
+  const flat = String(src || "").trim();
+  let b64Head = "", hexHead = "";
+  if (/^[A-Za-z0-9+/=\s]{24,}$/.test(flat)) {
+    const b = bytesFromBase64(flat.replace(/\s+/g, ""));
+    if (b && b.length >= 4) b64Head = hexOf(b.subarray(0, 4));
+  }
+  if (/^(?:0x)?[0-9a-fA-F\s]{24,}$/.test(flat)) {
+    const h = flat.replace(/0x/gi, "").replace(/[^0-9a-fA-F]/g, "");
+    hexHead = (h.length % 2 ? h.slice(0, -1) : h).slice(0, 8).toLowerCase();
+  }
+  return { b64Head, hexHead };
+}
 
 register({
   id: "one-text",
@@ -661,6 +772,15 @@ register({
     if (detectBuddha(src)) steps.push({ op: "buddha", label: "佛曰", dir: "decode" });
     if (looksLike(src, /^[.\-−·_\s/|]{12,}$/)) steps.push({ op: "morse", label: "摩斯电码", dir: "decode" });
     if (looksLike(src, /^[A-Za-z0-9+/]{40,}={0,2}$/)) steps.push({ op: "base64", label: "Base64", dir: "decode" });
+    {
+      const pc = textPrecheck(src);
+      if (/^(?:504b0304|504b0506|52617221|377abcaf|1f8b)/i.test(pc.b64Head)) {
+        steps.push({ op: "b64-archive", label: "Base64 → 压缩包（RAR/ZIP/7z）", dir: "run" });
+      }
+      if (/^(?:03f30d0a|330d0d0a|420d0d0a|550d0d0a|610d0d0a|6f0d0d0a|504b0304|52617221|89504e47)/i.test(pc.hexHead)) {
+        steps.push({ op: "hex-to-file", label: "十六进制 → 文件（PY/PYC）", dir: "run" });
+      }
+    }
     if (looksLike(src, /^[a-fA-F0-9]{28,}$/)) steps.push({ op: "hash-identify", label: "哈希类型", dir: "run" });
 
     const results = [];

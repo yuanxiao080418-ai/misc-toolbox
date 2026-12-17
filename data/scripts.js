@@ -10,7 +10,7 @@
  *   desc    这个脚本到底解决什么
  *   usage   命令行（可一键复制）
  *   key     参数 / 使用要点
- *   op      本工具里能力对等的操作 id（null = 暂无原生替代，需跑 Python）
+ *   op      本工具里能力对等的操作 id（39 项全部已内置为浏览器原生操作）
  *   native  该能力是否已经被内置成浏览器原生操作
  */
 export const SCRIPT_ROOT = "C:\\Users\\圆肖\\Desktop\\脚本\\Misc";
@@ -60,14 +60,14 @@ export const SCRIPTS = [
   {
     id: "base64rar", name: "Base64解码保存为RAR", path: "隐写与其他\\Base64解码保存为RAR.py", group: "file",
     desc: "题目给一大段 Base64，解出来是 RAR 头（52 61 72 21）。",
-    usage: "python Base64解码保存为RAR.py", key: "解出后先看前 8 字节是不是 Rar!\\x1a\\x07；本工具可直接 base64 → 识别 → 解压。",
-    op: "base64", native: false,
+    usage: "python Base64解码保存为RAR.py", key: "一步完成 Base64 解码 → 识别 RAR/ZIP/7z → 列条目与解出内容。",
+    op: "b64-archive", native: true,
   },
   {
     id: "base64zip", name: "Base64解码转ZIP", path: "隐写与其他\\Base64解码转ZIP.py", group: "file",
     desc: "Base64 → ZIP → 直接列条目读 flag.txt。",
-    usage: "python Base64解码转ZIP.py", key: "密文写死在脚本里；用本工具「Base64 解码」得到字节后拖进「压缩包解压」。",
-    op: "zip-extract", native: false,
+    usage: "python Base64解码转ZIP.py", key: "一步完成 Base64 解码 → 识别容器 → 列条目 / 预览文本 / 抽 flag。",
+    op: "b64-archive", native: true,
   },
   {
     id: "hexzip", name: "十六进制转压缩包", path: "隐写与其他\\十六进制转压缩包.py", group: "file",
@@ -79,7 +79,7 @@ export const SCRIPTS = [
     id: "hexpy", name: "十六进制转PY文件", path: "隐写与其他\\十六进制转PY文件.py", group: "file",
     desc: "把一段 hex 还原成可执行 .py（有时是 pyc / 脚本）。",
     usage: "python 十六进制转PY文件.py", key: "还原后先看头 4 字节：pyc 是 magic，py 是文本。",
-    op: "carve", native: false,
+    op: "hex-to-file", native: true,
   },
   {
     id: "hexstr", name: "十六进制字符串解码", path: "隐写与其他\\十六进制字符串解码.py", group: "stego",
@@ -123,14 +123,14 @@ export const SCRIPTS = [
   {
     id: "zipmatryoshka", name: "套娃zip逐层解压", path: "隐写与其他\\套娃zip逐层解压.py", group: "file",
     desc: "一千层 zip 套娃，每层口令写在同层 clue.txt 里，自动逐层读到最里层。",
-    usage: "python 套娃zip逐层解压.py 第一层.zip", key: "支持 ZipCrypto；口令来自同层文本时要先读再解。",
-    op: "zip-extract", native: false,
+    usage: "python 套娃zip逐层解压.py 第一层.zip", key: "支持 ZipCrypto；钥匙自动从同层 clue.txt / README 读，读不到按命名/递减推断。",
+    op: "zip-matryoshka", native: true,
   },
   {
     id: "zipnest", name: "嵌套压缩包递归解压", path: "隐写与其他\\嵌套压缩包递归解压.py", group: "file",
     desc: "递归解 zip，支持 WinZip AES（方法 99 / AE-1/AE-2，AES-128/192/256 + PBKDF2），并自动试「密码=文件名」。",
-    usage: "python 嵌套压缩包递归解压.py 题目.zip", key: "AES 加密 zip 浏览器端做不了，这个必须本地跑。",
-    op: "zip-extract", native: false,
+    usage: "python 嵌套压缩包递归解压.py 题目.zip", key: "AES / ZipCrypto / RAR / 7z 均走内置引擎；自动试「密码=文件名」。",
+    op: "zip-nest", native: true,
   },
   {
     id: "zlib", name: "zlib解压", path: "隐写与其他\\zlib解压.py", group: "file",
@@ -141,8 +141,8 @@ export const SCRIPTS = [
   {
     id: "hidfix", name: "隐藏数据提取修复", path: "隐写与其他\\隐藏数据提取修复.py", group: "file",
     desc: "按固定偏移（0x25 长度、0x29 数据）从文件里抠 zlib 段并解压。",
-    usage: "python 隐藏数据提取修复.py 题目.png", key: "偏移是这道题特有的；换题先看「PNG 块解析」定位。",
-    op: "zlib-unpack", native: false,
+    usage: "python 隐藏数据提取修复.py 题目.png", key: "固定偏移失败时会自动全文件扫描 zlib/gzip 流并逐个尝试解压。",
+    op: "zlib-offset-fix", native: true,
   },
   {
     id: "imgsep", name: "图片分离", path: "隐写与其他\\图片分离.py", group: "img",
@@ -165,8 +165,8 @@ export const SCRIPTS = [
   {
     id: "noterar", name: "音符题RAR分析", path: "隐写与其他\\音符题RAR分析.py", group: "file",
     desc: "包里 499 个同名 txt，按哈希/文件名/内容长度逐一分析，判断是比特流还是文件名藏信息。",
-    usage: "python 音符题RAR分析.py 题目.rar", key: "需要 rarfile + unrar；探索性脚本，结论要自己判断。",
-    op: "zip-extract", native: false,
+    usage: "python 音符题RAR分析.py 题目.rar", key: "RAR/7z 走内置引擎；自动做哈希分组、首字节 ASCII / 比特流、逐位置字节列。",
+    op: "archive-notes", native: true,
   },
 
   /* ---------------- 图片 / 二维码 ---------------- */
@@ -191,20 +191,20 @@ export const SCRIPTS = [
   {
     id: "qrbatch", name: "批量二维码识别", path: "隐写与其他\\批量二维码识别.py", group: "img",
     desc: "按 000.png ~ 624.png 批量解二维码，拼起来是千字文或 flag。",
-    usage: "python 批量二维码识别.py", key: "依赖 pyzbar；文件名格式写死，改题要改模板。",
-    op: "barcode-decode", native: false,
+    usage: "python 批量二维码识别.py", key: "装有一批编号图片的 ZIP 直接拖入，按自然序逐张解码并拼接。",
+    op: "qr-batch", native: true,
   },
   {
     id: "mousetrack", name: "按键精灵脚本", path: "隐写与其他\\按键精灵脚本.py", group: "img",
     desc: "鼠标录制脚本 → 还原成 PNG 点阵图（按坐标画轨迹，能看出字）。",
     usage: "python 按键精灵脚本.py 录制.txt", key: "零依赖自带 PNG 编码；坐标要按屏幕尺寸归一化。",
-    op: null, native: false,
+    op: "mouse-script", native: true,
   },
   {
     id: "imgtime", name: "图片时间戳转ASCII", path: "隐写与其他\\图片时间戳转ASCII.py", group: "img",
     desc: "一批图片的修改时间（mtime）按 ASCII 码拼回字符。",
-    usage: "python 图片时间戳转ASCII.py", key: "需要目录里一批文件；浏览器拿不到 mtime，只能本地跑。",
-    op: null, native: false,
+    usage: "python 图片时间戳转ASCII.py", key: "支持 ZIP（读 UT 扩展时间戳 / DOS 回退）与时间戳文本列表。",
+    op: "imgtime-ascii", native: true,
   },
 
   /* ---------------- 音频 ---------------- */
@@ -254,14 +254,14 @@ export const SCRIPTS = [
     id: "trace", name: "取证溯源分析", path: "流量与取证\\取证溯源分析.py", group: "traffic",
     desc: "Web 日志 / auth.log / Windows 事件 / pcap 统一做攻击溯源：时间线、可疑 IP、攻击类型。",
     usage: "python 取证溯源分析.py access.log",
-    key: "EVTX 二进制不支持，先导出 CSV/XML。",
-    op: "log-timeline", native: false,
+    key: "文本日志与 pcap 直接分析；EVTX 二进制请先用「EVTX 快读」。",
+    op: "forensic-trace", native: true,
   },
   {
     id: "autoflag", name: "流量分析自动出flag", path: "流量与取证\\流量分析自动出flag.py", group: "traffic",
     desc: "流量题的通用自动解题器：HTTP/FTP/DNS/TLS/USB/WebShell/SQL 注入/目录扫描一路扫过去直接找 flag。",
-    usage: "python 流量分析自动出flag.py 流量.pcap", key: "3000 多行的全量兜底；人工复核它给出的线索更稳。",
-    op: "pcap-http", native: false,
+    usage: "python 流量分析自动出flag.py 流量.pcap", key: "扫全部包载荷 / TCP 双向流 / URL 与 Base64 片段，并合并「流量情报速览」的解压结果。",
+    op: "pcap-autoflag", native: true,
   },
 
   /* ---------------- 体检 / 调度 ---------------- */
@@ -274,8 +274,8 @@ export const SCRIPTS = [
   {
     id: "ctfmisc", name: "ctf_misc", path: "隐写与其他\\ctf_misc.py", group: "helper",
     desc: "杂项调度器：把文件取证 / 流量 / 溯源 / WebShell 分发给对应工具，另带 .eml 钓鱼邮件研判。",
-    usage: "python ctf_misc.py 文件或目录", key: "只做分发与汇总，真正解析在子工具里。",
-    op: "misc-roadmap", native: false,
+    usage: "python ctf_misc.py 文件或目录", key: "分发对应「万能一键」；.eml 钓鱼邮件研判对应「钓鱼邮件研判」操作。",
+    op: "one-auto", ops: ["one-auto", "eml-analyze"], native: true,
   },
 ];
 

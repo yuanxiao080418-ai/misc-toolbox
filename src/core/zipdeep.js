@@ -272,7 +272,8 @@ register({
     }
 
     const head12 = bytes.subarray(target.dataOff, target.dataOff + 12);
-    const wantCrc = (target.crc >>> 24) & 255;
+    // bit3（数据描述符）置位时，加密头最后一字节 = DOS 修改时间高字节；否则 = CRC 最高字节
+    const wantCrc = (target.flags & 8) ? ((target.modTime >>> 8) & 255) : ((target.crc >>> 24) & 255);
     const L = cs.length;
     const buf = new Array(len);
     const t0 = performance.now();
@@ -305,7 +306,7 @@ register({
       return {
         text: `尝试 ${tried} 个口令（${ms} ms）未命中。\n\n` +
           `空间: ${cs.length} 个字符 × ${len} 位 = ${total.toLocaleString()} 种${total > cap ? `（本次只跑了前 ${cap.toLocaleString()}，被「最多尝试」截断）` : ""}\n` +
-          `建议：\n· 确认位数对不对（题目提示「6 位数字」就选纯数字 + 6 位）\n· 加固定前缀/后缀缩小范围\n· 换「ZIP 字典爆破」喂真实字典\n· 密码只写在注释里时，先看「ZIP 结构」页的注释输出`,
+          `建议：\n· 交给「ZIP 加密自动爆破」一条龙（字典 → 6 位 → 4 位 自动选）\n· 确认位数对不对（题目提示「6 位数字」就选纯数字 + 6 位）\n· 加固定前缀/后缀缩小范围\n· 换「ZIP 字典爆破」喂真实字典\n· 密码只写在注释里时，先看「ZIP 结构」页的注释输出`,
       };
     }
     return {

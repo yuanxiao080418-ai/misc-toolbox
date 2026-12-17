@@ -201,6 +201,81 @@
 .env-connect-btn:disabled { opacity: .6; cursor: progress; }
 @media (hover: none) { .env-connect-btn, .env-tool-btn { min-height: 40px; } }
 
+/* ============ 界面风格模板 ============ */
+.env-style-box { border-top: 1px solid var(--outline-var); padding-top: var(--sp-3); }
+.env-style-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); padding: 2px 0;
+}
+.env-style-card {
+  display: flex; flex-direction: column; gap: 3px; padding: 7px 8px 8px;
+  min-width: 0; text-align: left; color: var(--on-surface);
+  border: 1px solid var(--outline-var); border-radius: var(--r-md);
+  background: var(--surface-1); cursor: pointer; font-family: inherit;
+  transition: background var(--dur-2) var(--ease), border-color var(--dur-2) var(--ease),
+              transform var(--dur-2) var(--ease);
+}
+.env-style-card:hover { background: var(--surface-3); border-color: var(--outline); }
+.env-style-card:active { transform: scale(.98); }
+.env-style-card.selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface-1));
+}
+.env-style-prev {
+  position: relative; display: block; height: 44px; margin-bottom: 3px;
+  border-radius: 4px; border: 1px solid var(--outline-var); overflow: hidden;
+}
+.env-style-bar {
+  position: absolute; left: 0; right: 0; top: 0; height: 9px; border-bottom: 1px solid;
+}
+.env-style-rail {
+  position: absolute; left: 0; top: 9px; bottom: 0; width: 11px; border-right: 1px solid;
+}
+.env-style-dots { position: absolute; left: 16px; top: 13px; display: flex; gap: 3px; }
+.env-style-dots span { display: block; width: 6px; height: 6px; border-radius: 2px; }
+.env-style-line {
+  position: absolute; left: 16px; top: 24px; height: 3px; width: 56%;
+  border-radius: 1px; opacity: .85;
+}
+.env-style-line.short { top: 31px; width: 34%; opacity: .62; }
+.env-style-meta {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  font-size: 11.5px; line-height: 1.3;
+}
+.env-style-meta .code {
+  font-style: normal; font-family: var(--mono); font-size: 9px; font-weight: 700;
+  padding: 0 4px; border-radius: 2px; flex: none;
+  background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary);
+}
+.env-style-meta b {
+  font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.env-style-sub {
+  font-family: var(--mono); font-size: 10px; color: var(--on-surface-var);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.env-style-desc {
+  font-size: 10px; line-height: 1.45; color: var(--on-surface-var);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* ============ 外观保存（ui.conf.json） ============ */
+.env-prefs-box { border-top: 1px solid var(--outline-var); padding-top: var(--sp-3); }
+.env-prefs-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; padding: 2px 0 2px; }
+.env-prefs-status {
+  flex: 1; min-width: 0; font-size: var(--fs-xs); line-height: 1.5;
+  color: var(--on-surface-var); overflow-wrap: anywhere;
+}
+.env-prefs-status.is-saved { color: var(--success); font-weight: 600; }
+.env-prefs-status.is-saving { color: var(--primary); }
+.env-prefs-status.is-local { color: var(--warning); }
+.env-prefs-btn {
+  flex: none; height: 32px; padding: 0 12px;
+  display: inline-flex; align-items: center; gap: 5px;
+  border-radius: var(--r-full); font-size: var(--fs-xs); font-weight: 700;
+  cursor: pointer; white-space: nowrap;
+}
+.env-prefs-btn .env-ic { display: inline-flex; }
+
 /* ============ 昼夜切换 ============ */
 .env-theme-box { border-top: 1px solid var(--outline-var); padding-top: var(--sp-3); }
 .env-theme-toggle {

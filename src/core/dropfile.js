@@ -24,11 +24,11 @@ const SIGNATURES = [
   { sig: "4d4d002a", kind: "image", label: "TIFF 图像", ops: ["file-identify", "hexview"] },
   { sig: "52494646", kind: "riff", label: "RIFF 容器（WAV/AVI/WebP）", ops: ["wav-info", "audio-lsb", "spectrogram"] },
   { sig: "25504446", kind: "pdf", label: "PDF 文档", ops: ["pdf-structure", "carve", "strings"] },
-  { sig: "504b0304", kind: "zip", label: "ZIP / Office 归档", ops: ["zip-structure", "a7z-extract", "zip-extract", "office-unpack"] },
-  { sig: "504b0506", kind: "zip", label: "ZIP 空归档", ops: ["zip-structure", "a7z-extract"] },
-  { sig: "504b0708", kind: "zip", label: "ZIP 分卷 / 追加块", ops: ["zip-structure", "a7z-extract"] },
-  { sig: "526172211a07", kind: "rar", label: "RAR 归档", ops: ["a7z-extract", "a7z-list", "archive-guide"] },
-  { sig: "377abcaf271c", kind: "7z", label: "7-Zip 归档", ops: ["a7z-extract", "a7z-list", "archive-guide"] },
+  { sig: "504b0304", kind: "zip", label: "ZIP / Office 归档", ops: ["zip-structure", "zip-auto-crack", "a7z-extract", "zip-extract", "zip-nest", "zip-matryoshka", "archive-notes", "office-unpack"] },
+  { sig: "504b0506", kind: "zip", label: "ZIP 空归档", ops: ["zip-structure", "zip-auto-crack", "a7z-extract"] },
+  { sig: "504b0708", kind: "zip", label: "ZIP 分卷 / 追加块", ops: ["zip-structure", "zip-auto-crack", "a7z-extract"] },
+  { sig: "526172211a07", kind: "rar", label: "RAR 归档", ops: ["one-archive", "a7z-extract", "a7z-list", "zip-nest", "archive-notes", "archive-guide"] },
+  { sig: "377abcaf271c", kind: "7z", label: "7-Zip 归档", ops: ["one-archive", "a7z-extract", "a7z-list", "zip-nest", "archive-notes", "archive-guide"] },
   { sig: "1f8b08", kind: "gzip", label: "GZIP 压缩", ops: ["a7z-extract", "carve", "file-identify"] },
   { sig: "425a68", kind: "bzip2", label: "BZIP2 压缩", ops: ["a7z-extract", "file-identify"] },
   { sig: "fd377a585a00", kind: "xz", label: "XZ 压缩", ops: ["a7z-extract", "file-identify"] },
@@ -41,7 +41,11 @@ const SIGNATURES = [
   { sig: "d0cf11e0a1b11ae1", kind: "doc", label: "OLE2 复合文档（doc/xls/ppt）", ops: ["ole-doc", "strings", "carve"] },
   { sig: "4f676753", kind: "audio", label: "OGG 音频", ops: ["spectrogram", "audio-lsb", "strings"] },
   { sig: "664c6143", kind: "audio", label: "FLAC 音频", ops: ["spectrogram", "audio-lsb"] },
-  { sig: "494433", kind: "audio", label: "MP3（ID3 标签）", ops: ["mp3-info", "spectrogram", "steghide"] },
+  { sig: "494433", kind: "audio", label: "MP3（ID3 标签）", ops: ["one-audio", "mp3stego-extract", "mp3-info", "spectrogram"] },
+  { sig: "fffb", kind: "audio", label: "MP3 音频（无 ID3）", ops: ["one-audio", "mp3stego-extract", "mp3-info", "spectrogram"] },
+  { sig: "fff3", kind: "audio", label: "MP3 音频（无 ID3）", ops: ["one-audio", "mp3stego-extract", "mp3-info", "spectrogram"] },
+  { sig: "fffa", kind: "audio", label: "MP3 音频（无 ID3）", ops: ["one-audio", "mp3stego-extract", "mp3-info", "spectrogram"] },
+  { sig: "fff2", kind: "audio", label: "MP3 音频（无 ID3）", ops: ["one-audio", "mp3stego-extract", "mp3-info", "spectrogram"] },
   { sig: "fff1", kind: "audio", label: "AAC 音频", ops: ["spectrogram", "audio-lsb"] },
   { sig: "1a45dfa3", kind: "video", label: "Matroska / WebM", ops: ["file-identify", "strings"] },
   { sig: "3026b2758e66cf11", kind: "video", label: "ASF / WMV", ops: ["file-identify", "strings"] },
@@ -90,9 +94,17 @@ export function classifyByMagic(bytes) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 24));
     const magic = dv.getUint32(0, false);
     if (magic === 0xa1b2c3d4 || magic === 0xd4c3b2a1 || magic === 0xa1b23c4d || magic === 0x4d3cb2a1) {
-      return { kind: "pcap", label: "pcap 流量包", ops: ["pcap-stats", "pcap-http", "pcap-strings", "pcap-usb"] };
+      return { kind: "pcap", label: "pcap 流量包", ops: ["pcap-intel", "pcap-autoflag", "pcap-stats", "pcap-http", "pcap-strings", "pcap-usb"] };
     }
-    if (magic === 0x0a0d0d0a) return { kind: "pcapng", label: "pcapng 流量包", ops: ["pcap-stats", "pcap-http", "pcap-strings"] };
+    if (magic === 0x0a0d0d0a) return { kind: "pcapng", label: "pcapng 流量包", ops: ["pcap-intel", "pcap-autoflag", "pcap-stats", "pcap-http", "pcap-strings"] };
+  }
+  // 文本形态：.eml 邮件 / 按键精灵鼠标录制脚本（看开头 4KB 的头部特征）
+  if (bytes.length >= 8) {
+    let headTxt = "";
+    try { headTxt = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, Math.min(4096, bytes.length))); } catch { headTxt = ""; }
+    const hdrHits = (headTxt.match(/^(?:Received|From|Return-Path|Reply-To|To|Subject|Date|Message-ID|MIME-Version|Content-Type|Authentication-Results|Delivered-To|X-[A-Za-z-]+):/gim) || []).length;
+    if (hdrHits >= 3) return { kind: "eml", label: "邮件 .eml（钓鱼研判）", ops: ["eml-analyze", "forensic-trace", "strings"] };
+    if (/MoveTo\s+-?\d+\s*,/.test(headTxt)) return { kind: "script", label: "按键精灵鼠标录制脚本", ops: ["mouse-script", "strings"] };
   }
   // 内存镜像常见头部
   if (bytes.length > 0x100) {

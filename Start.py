@@ -20,6 +20,7 @@ import functools
 import json
 import os
 import platform
+import queue
 import re
 import shutil
 import socket
@@ -29,6 +30,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +42,10 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 _ENV_CACHE = {"t": 0.0, "data": None}
 _ENV_TTL = 30.0
 CONF_PATH = os.path.join(ROOT, "tools.conf.json")
+# 外观偏好（界面风格 / 昼夜 / 主题配色 / 动效）：落盘到 ui.conf.json，换浏览器或换端口也能恢复
+PREFS_PATH = os.path.join(ROOT, "ui.conf.json")
+PREF_STYLES = ("ir", "soc", "kali", "analyst")
+PREF_THEMES = ("system", "light", "dark")
 MAX_UPLOAD = 96 * 1024 * 1024      # 单个压缩包上传上限
 MAX_OUT_EACH = 12 * 1024 * 1024     # 单条目回传上限
 MAX_OUT_TOTAL = 48 * 1024 * 1024    # 全部条目回传上限
@@ -78,6 +85,59 @@ def _save_conf(conf):
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(conf, f, ensure_ascii=False, indent=2)
     os.replace(tmp, CONF_PATH)
+
+
+def _sanitize_prefs(raw):
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    if raw.get("style") in PREF_STYLES:
+        out["style"] = raw["style"]
+    if raw.get("theme") in PREF_THEMES:
+        out["theme"] = raw["theme"]
+    if isinstance(raw.get("accent"), str):
+        a = raw["accent"].strip().lower()
+        if a == "":
+            out["accent"] = ""
+        elif re.match(r"^#[0-9a-f]{6}$", a):
+            out["accent"] = a
+    if raw.get("motion") in ("0", "1", True, False):
+        out["motion"] = "1" if raw.get("motion") in ("1", True) else "0"
+    return out
+
+
+def _load_prefs():
+    try:
+        with open(PREFS_PATH, "r", encoding="utf-8") as f:
+            return _sanitize_prefs(json.load(f))
+    except Exception:
+        return {}
+
+
+def _save_prefs(prefs):
+    tmp = PREFS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(prefs, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, PREFS_PATH)
+
+
+def _load_prefs_saved_at():
+    try:
+        with open(PREFS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data.get("savedAt", "") if isinstance(data, dict) and isinstance(data.get("savedAt"), str) else ""
+    except Exception:
+        return ""
+
+
+def _prefs_payload(**extra):
+    payload = {"ok": True, "runtime": "python", "file": "ui.conf.json", "prefs": _load_prefs()}
+    payload.update(extra)
+    if not payload.get("savedAt"):
+        at = _load_prefs_saved_at()
+        if at:
+            payload["savedAt"] = at
+    return payload
 
 
 def _run(cmd, timeout=4.0):
@@ -197,6 +257,80 @@ def env_payload(force=False):
     return data
 
 
+# ---------------- 本地工具检查（data/localtools.json：用途 / 快捷说明 / 核心 op 映射） ----------------
+LOCAL_TOOLS_PATH = os.path.join(ROOT, "data", "localtools.json")
+_LOCAL_TOOLS_CACHE = {"t": 0.0, "data": None}
+
+
+def _load_local_catalog():
+    now = time.time()
+    if _LOCAL_TOOLS_CACHE["data"] is not None and now - _LOCAL_TOOLS_CACHE["t"] < 300:
+        return _LOCAL_TOOLS_CACHE["data"]
+    try:
+        with open(LOCAL_TOOLS_PATH, "r", encoding="utf-8") as f:
+            cat = json.load(f)
+    except Exception:
+        cat = {}
+    if not isinstance(cat, dict) or not isinstance(cat.get("tools"), list):
+        cat = {"toolRoot": "", "tools": []}
+    _LOCAL_TOOLS_CACHE.update(t=now, data=cat)
+    return cat
+
+
+def _expand_local_path(raw, cat):
+    """展开 %ProgramFiles% / %APP% / %MISC_ROOT% 等变量；有未解析变量返回空串。"""
+    s = str(raw or "").strip().strip('"').strip("'")
+    if not s:
+        return ""
+    s = re.sub(r"%APP%", lambda _m: ROOT, s, flags=re.I)
+    s = re.sub(r"%MISC_ROOT%", lambda _m: str(cat.get("toolRoot") or ""), s, flags=re.I)
+    s = os.path.expandvars(s)
+    if re.search(r"%[^%]+%", s):
+        return ""
+    return s
+
+
+def _locate_local_tool(t, cat, conf):
+    """顺序：手动连接 → 随包内置 → 工具目录(portable) → 安装位置 → PATH。只读检查文件存在。"""
+    cands = []
+    local = conf.get("localtools") if isinstance(conf.get("localtools"), dict) else {}
+    saved = local.get(t.get("id"))
+    if saved:
+        cands.append((_expand_local_path(saved, cat), "手动连接"))
+    for rel in t.get("bundled") or []:
+        cands.append((os.path.join(ROOT, *str(rel).split("/")), "随包内置"))
+    root = str(cat.get("toolRoot") or "")
+    if root:
+        for rel in t.get("portable") or []:
+            cands.append((os.path.join(root, *str(rel).split("/")), "工具目录"))
+    for raw in t.get("paths") or []:
+        cands.append((_expand_local_path(raw, cat), "安装位置"))
+    for b in t.get("bins") or []:
+        try:
+            w = shutil.which(str(b))
+        except Exception:
+            w = ""
+        if w:
+            cands.append((w, "PATH"))
+    for p, src in cands:
+        if p and os.path.isfile(p):
+            return {"ok": True, "path": os.path.normpath(p), "source": src}
+    return {"ok": False, "path": "", "source": ""}
+
+
+def local_tools_payload():
+    cat = _load_local_catalog()
+    conf = _load_conf()
+    tools = []
+    for t in cat.get("tools", []):
+        r = _locate_local_tool(t, cat, conf)
+        tools.append({"id": t.get("id", ""), "name": t.get("name", ""), "ok": r["ok"],
+                      "path": r["path"], "source": r["source"]})
+    return {"ok": True, "backend": "python", "platform": platform.system(),
+            "toolRoot": cat.get("toolRoot") or "",
+            "total": len(tools), "connected": sum(1 for x in tools if x["ok"]), "tools": tools}
+
+
 def _parse_slt(txt):
     """解析 7z l -slt 的键值块（---------- 之后才是条目）。"""
     entries, cur, started = [], {}, False
@@ -245,6 +379,267 @@ def _text_preview(data, limit=1600):
     return txt, True
 
 
+# ---------------- MCP 客户端（AI 设置 → MCP：Streamable HTTP / stdio） ----------------
+# 只在本机回环服务里执行，供 /api/mcp/tools（列出工具）与 /api/mcp/call（调用工具）使用。
+MCP_PROTOCOL = "2025-03-26"
+MCP_TIMEOUT = 30
+MCP_CALL_TIMEOUT = 60
+
+
+def _mcp_norm_server(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("缺少 MCP 服务器配置")
+    transport = "stdio" if raw.get("transport") == "stdio" else "http"
+
+    def clean_map(h):
+        out = {}
+        if isinstance(h, dict):
+            for k, v in h.items():
+                if str(k).strip():
+                    out[str(k).strip()] = "" if v is None else str(v)
+        return out
+
+    if transport == "http":
+        url = str(raw.get("url") or "").strip()
+        if not re.match(r"^https?://", url, re.I):
+            raise ValueError("MCP 地址需要以 http:// 或 https:// 开头")
+        return {"transport": transport, "url": url, "headers": clean_map(raw.get("headers"))}
+    command = str(raw.get("command") or "").strip()
+    if not command:
+        raise ValueError("stdio 传输需要填写启动命令（如 npx / python）")
+    args = [str(x) for x in raw.get("args")] if isinstance(raw.get("args"), list) else []
+    return {"transport": transport, "command": command, "args": args, "env": clean_map(raw.get("env"))}
+
+
+def _mcp_parse_response(text, content_type, expect_id):
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if "text/event-stream" in (content_type or "") or re.match(r"^(data|event|id):", raw):
+        fallback = None
+        for block in re.split(r"\r?\n\r?\n", raw):
+            lines = [l[5:].strip() for l in block.splitlines() if l.startswith("data:")]
+            if not lines:
+                continue
+            try:
+                msg = json.loads("\n".join(lines))
+            except Exception:
+                continue
+            if isinstance(msg, dict) and ("result" in msg or "error" in msg):
+                if expect_id is None or msg.get("id") == expect_id:
+                    return msg
+                if fallback is None:
+                    fallback = msg
+        return fallback
+    try:
+        return json.loads(raw)
+    except Exception:
+        raise RuntimeError("MCP 返回的不是合法 JSON：" + raw[:160])
+
+
+def _mcp_http_session(srv, fn):
+    sid = [""]
+
+    def post(payload, timeout=MCP_TIMEOUT, optional=False):
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "User-Agent": "EBMisc-MCP/1.0",
+        }
+        headers.update(srv.get("headers") or {})
+        if sid[0]:
+            headers["Mcp-Session-Id"] = sid[0]
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(srv["url"], data=data, headers=headers, method="POST")
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            if optional:
+                return None
+            raise RuntimeError("MCP 服务返回 HTTP %s%s" % (e.code, ("：" + body[:200]) if body else ""))
+        except Exception as e:
+            raise RuntimeError("无法连接 MCP 服务：%s" % e)
+        new_sid = resp.headers.get("Mcp-Session-Id") or ""
+        if new_sid:
+            sid[0] = new_sid
+        ctype = resp.headers.get("Content-Type") or ""
+        try:
+            text = resp.read().decode("utf-8", "replace")
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        msg = _mcp_parse_response(text, ctype, payload.get("id"))
+        if payload.get("id") is not None and msg is None and not optional:
+            raise RuntimeError("MCP 服务没有返回对应响应")
+        return msg
+
+    init = post({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
+                            "clientInfo": {"name": "EBMisc-MCP", "version": "1.0.0"}}})
+    if isinstance(init, dict) and init.get("error"):
+        err = init["error"]
+        raise RuntimeError("MCP 初始化失败：%s" % (err.get("message") if isinstance(err, dict) else err))
+    try:
+        post({"jsonrpc": "2.0", "method": "notifications/initialized"}, optional=True)
+    except Exception:
+        pass
+    state = {"id": 1}
+
+    def rpc(method, params=None, timeout=MCP_TIMEOUT):
+        state["id"] += 1
+        mid = state["id"]
+        msg = post({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}}, timeout)
+        if not isinstance(msg, dict):
+            raise RuntimeError("MCP 服务没有返回响应")
+        if msg.get("error"):
+            err = msg["error"]
+            raise RuntimeError(err.get("message") if isinstance(err, dict) else str(err))
+        return msg.get("result")
+
+    return fn(rpc, (init or {}).get("result") if isinstance(init, dict) else None)
+
+
+def _mcp_stdio_session(srv, fn):
+    cmd = [srv["command"]] + list(srv.get("args") or [])
+    env = os.environ.copy()
+    env.update({str(k): str(v) for k, v in (srv.get("env") or {}).items()})
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=env, creationflags=CREATE_NO_WINDOW)
+    except Exception as e:
+        raise RuntimeError("无法启动 MCP 进程：%s（%s）" % (e, srv["command"]))
+    inbox = queue.Queue()
+    state = {"err": ""}
+
+    def reader():
+        try:
+            while True:
+                line = p.stdout.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line.decode("utf-8", "replace"))
+                except Exception:
+                    continue
+                if isinstance(msg, dict):
+                    inbox.put(msg)
+        except Exception:
+            pass
+        finally:
+            inbox.put(None)
+
+    def err_reader():
+        try:
+            while True:
+                chunk = p.stderr.readline()
+                if not chunk:
+                    break
+                state["err"] = (state["err"] + chunk.decode("utf-8", "replace"))[-1200:]
+        except Exception:
+            pass
+
+    threading.Thread(target=reader, daemon=True).start()
+    threading.Thread(target=err_reader, daemon=True).start()
+
+    def send(obj):
+        try:
+            p.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+            p.stdin.flush()
+        except Exception:
+            raise RuntimeError("MCP 进程已退出，无法写入请求%s" % (("：" + state["err"][-240:]) if state["err"] else ""))
+
+    state["id"] = 1
+
+    def rpc(method, params=None, timeout=MCP_TIMEOUT):
+        state["id"] += 1
+        mid = state["id"]
+        send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}})
+        deadline = time.time() + timeout
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                raise RuntimeError("MCP 进程响应超时（>%ds）%s" % (
+                    int(timeout), ("：" + state["err"][-240:]) if state["err"] else ""))
+            try:
+                msg = inbox.get(timeout=left)
+            except queue.Empty:
+                continue
+            if msg is None:
+                try:
+                    p.wait(timeout=1)
+                except Exception:
+                    pass
+                raise RuntimeError("MCP 进程已退出%s%s" % (
+                    ("（code %s）" % p.returncode) if p.returncode is not None else "",
+                    ("：" + state["err"][-300:]) if state["err"] else ""))
+            if msg.get("id") == mid and ("result" in msg or "error" in msg):
+                if msg.get("error"):
+                    err = msg["error"]
+                    raise RuntimeError(err.get("message") if isinstance(err, dict) else str(err))
+                return msg.get("result")
+
+    def kill():
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                               creationflags=CREATE_NO_WINDOW)
+            else:
+                p.kill()
+        except Exception:
+            pass
+        try:
+            p.stdin.close()
+        except Exception:
+            pass
+
+    try:
+        init = rpc("initialize", {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
+                                  "clientInfo": {"name": "EBMisc-MCP", "version": "1.0.0"}}, 20)
+        try:
+            send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except Exception:
+            pass
+        return fn(rpc, init)
+    finally:
+        kill()
+
+
+def _mcp_run(raw, fn):
+    srv = _mcp_norm_server(raw)
+    if srv["transport"] == "stdio":
+        return _mcp_stdio_session(srv, fn)
+    return _mcp_http_session(srv, fn)
+
+
+def _mcp_collect_tools(rpc, init):
+    tools, cursor = [], ""
+    for _ in range(10):
+        res = rpc("tools/list", {"cursor": cursor} if cursor else {})
+        res = res if isinstance(res, dict) else {}
+        for t in res.get("tools") or []:
+            if not isinstance(t, dict):
+                continue
+            name = str(t.get("name") or "")
+            if not name:
+                continue
+            schema = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else None
+            tools.append({"name": name, "description": str(t.get("description") or "")[:800],
+                          "inputSchema": schema})
+        cursor = str(res.get("nextCursor") or "")
+        if not cursor:
+            break
+    info = init if isinstance(init, dict) else {}
+    return {"tools": tools, "serverInfo": info.get("serverInfo") or {},
+            "protocolVersion": str(info.get("protocolVersion") or "")}
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -279,6 +674,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json({"ok": True, "app": "EBMisc", "author": "圆肖", "port": self.server.server_address[1]})
         if path == "/api/env":
             return self._json(env_payload(force="force=1" in query))
+        if path == "/api/localtools":
+            return self._json(local_tools_payload())
+        if path == "/api/prefs":
+            return self._json(_prefs_payload())
         return super().do_GET()
 
     # ---------- 写接口：只监听 127.0.0.1，仅做本机工具连接与本地解包 ----------
@@ -293,12 +692,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if length > MAX_UPLOAD:
             return self._json({"ok": False, "error": "文件过大（上限 %d MB）" % (MAX_UPLOAD // 1048576)}, 413)
         body = self.rfile.read(length) if length > 0 else b""
+        if path == "/api/ai/chat":
+            return self._api_ai_chat(body)
+        if path == "/api/mcp/tools":
+            return self._api_mcp_tools(body)
+        if path == "/api/mcp/call":
+            return self._api_mcp_call(body)
+        if path == "/api/prefs":
+            return self._api_prefs_set(body)
         if path == "/api/tools/set":
             return self._api_tool_set(body)
         if path == "/api/tools/reset":
             return self._api_tool_reset(body)
         if path == "/api/tools/detect":
             return self._api_tool_detect(body)
+        if path == "/api/localtools/set":
+            return self._api_local_tool_set(body)
+        if path == "/api/localtools/reset":
+            return self._api_local_tool_reset(body)
         if path == "/api/7z/extract":
             return self._api_7z_extract(body)
         return self._json({"ok": False, "error": "未知接口：" + path}, 404)
@@ -309,6 +720,184 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
+
+    def _api_local_tool_set(self, body):
+        """手动连接一个本地工具：校验路径存在（可给目录，自动找 bins），写入 tools.conf.json。"""
+        data = self._body_json(body)
+        cat = _load_local_catalog()
+        tid = str(data.get("id") or "")
+        tool = next((t for t in cat.get("tools", []) if t.get("id") == tid), None)
+        if not tool:
+            return self._json({"ok": False, "error": "不在本地工具目录中：" + tid}, 400)
+        p = _expand_local_path(data.get("path"), cat)
+        if not p:
+            return self._json({"ok": False, "error": "路径为空或包含未解析的环境变量"}, 400)
+        if not os.path.exists(p):
+            return self._json({"ok": False, "error": "路径不存在：" + p}, 400)
+        if os.path.isdir(p):
+            bins = [b for b in (tool.get("bins") or []) if b]
+            found = ""
+            for b in bins:
+                c = os.path.join(p, b)
+                if os.path.isfile(c):
+                    found = c
+                    break
+            if not found:
+                try:
+                    for sub in sorted(os.listdir(p)):
+                        sp = os.path.join(p, sub)
+                        if not os.path.isdir(sp):
+                            continue
+                        for b in bins:
+                            c = os.path.join(sp, b)
+                            if os.path.isfile(c):
+                                found = c
+                                break
+                        if found:
+                            break
+                except Exception:
+                    pass
+            if not found:
+                return self._json({"ok": False, "error": "该目录下没找到 %s 的可执行文件（%s）" %
+                                   (tool.get("name"), " / ".join(bins) or "未配置")}, 400)
+            p = found
+        elif not os.path.isfile(p):
+            return self._json({"ok": False, "error": "路径不是文件：" + p}, 400)
+        conf = _load_conf()
+        local = conf.get("localtools") if isinstance(conf.get("localtools"), dict) else {}
+        local[tid] = os.path.normpath(p)
+        conf["localtools"] = local
+        try:
+            _save_conf(conf)
+        except Exception as e:
+            return self._json({"ok": False, "error": "写入 tools.conf.json 失败：%s" % e}, 500)
+        out = local_tools_payload()
+        out["saved"] = os.path.normpath(p)
+        _ENV_CACHE.update(t=0.0, data=None)
+        return self._json(out)
+
+    def _api_local_tool_reset(self, body):
+        data = self._body_json(body)
+        tid = str(data.get("id") or "")
+        conf = _load_conf()
+        local = conf.get("localtools") if isinstance(conf.get("localtools"), dict) else {}
+        if tid in local:
+            local.pop(tid, None)
+            conf["localtools"] = local
+            try:
+                _save_conf(conf)
+            except Exception:
+                pass
+        return self._json(local_tools_payload())
+
+    def _api_mcp_tools(self, body):
+        """连接 MCP 服务器并列出可用工具（http / stdio 均可）。"""
+        data = self._body_json(body)
+        try:
+            out = _mcp_run(data.get("server"), _mcp_collect_tools)
+            payload = {"ok": True}
+            payload.update(out)
+            return self._json(payload)
+        except Exception as e:
+            return self._json({"ok": False, "error": str(e)})
+
+    def _api_mcp_call(self, body):
+        """调用 MCP 服务器上的一个工具，返回 CallToolResult。"""
+        data = self._body_json(body)
+        name = str(data.get("name") or "").strip()
+        if not name:
+            return self._json({"ok": False, "error": "缺少 MCP 工具名 name"}, 400)
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        try:
+            result = _mcp_run(data.get("server"),
+                              lambda rpc, _init: rpc("tools/call", {"name": name, "arguments": args},
+                                                     MCP_CALL_TIMEOUT))
+            return self._json({"ok": True, "result": result})
+        except Exception as e:
+            return self._json({"ok": False, "error": str(e)})
+
+    def _api_ai_chat(self, body):
+        """AI 解题助手的模型转发：{baseUrl, apiKey, payload} → OpenAI 兼容接口，按块流式回传。"""
+        try:
+            data = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            return self._json({"ok": False, "error": "请求体不是合法 JSON"}, 400)
+        base_url = str(data.get("baseUrl") or "").strip()
+        api_key = str(data.get("apiKey") or "").strip()
+        payload = data.get("payload")
+        if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+            return self._json({"ok": False, "error": "缺少 messages"}, 400)
+        if not re.match(r"^https?://", base_url, re.I):
+            return self._json({"ok": False, "error": "接口地址只支持 http/https"}, 400)
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream" if payload.get("stream") else "application/json",
+            "Accept-Encoding": "identity",
+            "User-Agent": "EBMisc-AI-Proxy/1.0",
+        }
+        if api_key:
+            headers["Authorization"] = "Bearer " + api_key
+        req = urllib.request.Request(
+            base_url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers, method="POST")
+        try:
+            resp = urllib.request.urlopen(req, timeout=300)
+        except urllib.error.HTTPError as e:
+            err_body = b""
+            try:
+                err_body = e.read()
+            except Exception:
+                pass
+            self.send_response(e.code)
+            self.send_header("Content-Type", e.headers.get("Content-Type") or "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(err_body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(err_body)
+            except Exception:
+                pass
+            return
+        except Exception as e:
+            return self._json({"ok": False, "error": "转发到模型接口失败：%s" % e}, 502)
+        try:
+            self.send_response(getattr(resp, "status", 200))
+            self.send_header("Content-Type", resp.headers.get("Content-Type") or "application/json; charset=utf-8")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Eb-Ai-Proxy", "python")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while True:
+                chunk = resp.read(1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as e:
+            print("[ai-proxy] 流式转发中断：%s" % e)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def _api_prefs_set(self, body):
+        """保存外观偏好（style / theme / accent / motion）到 ui.conf.json，返回合并后的完整偏好。"""
+        data = self._body_json(body)
+        src = data.get("prefs") if isinstance(data.get("prefs"), dict) else data
+        incoming = _sanitize_prefs(src)
+        if not incoming:
+            return self._json({"ok": False, "error": "没有可保存的外观字段（style / theme / accent / motion）"}, 400)
+        merged = _load_prefs()
+        merged.update(incoming)
+        merged["savedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            _save_prefs(merged)
+        except Exception as e:
+            return self._json({"ok": False, "error": "写入 ui.conf.json 失败（请检查目录写权限）：%s" % e}, 500)
+        return self._json(_prefs_payload(savedAt=merged["savedAt"]))
 
     def _api_tool_set(self, body):
         data = self._body_json(body)

@@ -205,16 +205,20 @@ export async function autoSolve(input, opts = {}) {
   const head = [...bytes.subarray(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const hints = [];
   const add = (t, ids) => hints.push({ t, ids });
+  const headTxt = (() => { try { return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, Math.min(4096, bytes.length))); } catch { return ""; } })();
   if (head.startsWith("89504e47")) add("PNG 图像：先查块与尾部，再看 LSB/位平面", ["png-chunks", "lsb-extract", "bit-plane", "apng-frames"]);
   else if (head.startsWith("ffd8ff")) add("JPEG 图像：先看 EXIF 与尾部数据，再试 steghide", ["jpeg-info", "steghide", "carve"]);
   else if (head.startsWith("47494638")) add("GIF 图像：逐帧导出找差异帧", ["gif-frames", "gif-meta"]);
-  else if (head.startsWith("504b0304")) add("ZIP/Office：看结构、伪加密，必要时字典爆破", ["zip-structure", "zip-fake-encrypt-fix", "office-unpack", "zip-crack"]);
+  else if (head.startsWith("504b0304")) add("ZIP/Office：看结构、伪加密、嵌套套娃，必要时字典爆破", ["zip-structure", "zip-fake-encrypt-fix", "zip-nest", "zip-matryoshka", "office-unpack", "zip-crack"]);
   else if (head.startsWith("25504446")) add("PDF：解析对象与流，扫内嵌图片", ["pdf-structure", "carve"]);
   else if (head.startsWith("cafebabe") || head.startsWith("7f454c46") || head.startsWith("4d5a")) add("可执行文件：看头与高熵节", ["pe-info", "elf-info", "strings"]);
   else if (head.startsWith("52494646")) add("RIFF（WAV/AVI）：看结构 + 频谱", ["wav-info", "spectrogram", "audio-lsb"]);
   else if (head.startsWith("d0cf11e0")) add("OLE 复合文档：抽 UTF-16 串 / office2john", ["ole-doc", "strings"]);
   else if (head.startsWith("1f8b08")) add("GZIP：先解压再识别", ["carve", "file-identify"]);
-  else if (bytes.length >= 24 && bytes[0] === 0xd4 && bytes[1] === 0xc3 && bytes[2] === 0xb2 && bytes[3] === 0xa1) add("pcap 流量包：总览后按协议深入", ["pcap-stats", "pcap-http", "pcap-usb"]);
+  else if (bytes.length >= 24 && bytes[0] === 0xd4 && bytes[1] === 0xc3 && bytes[2] === 0xb2 && bytes[3] === 0xa1) add("pcap 流量包：先看情报速览（网址/文件/工具/口令），再按协议深入", ["pcap-intel", "pcap-autopilot", "pcap-stats", "pcap-http", "pcap-usb"]);
+  else if (bytes.length >= 24 && bytes[0] === 0x0a && bytes[1] === 0x0d && bytes[2] === 0x0d && bytes[3] === 0x0a) add("pcapng 流量包：先看情报速览（网址/文件/工具/口令），再按协议深入", ["pcap-intel", "pcap-autopilot", "pcap-stats", "pcap-http", "pcap-usb"]);
+  if (!hints.length && (headTxt.match(/^(?:Received|From|Return-Path|Reply-To|To|Subject|Date|Message-ID|MIME-Version|Content-Type|Authentication-Results|X-[A-Za-z-]+):/gim) || []).length >= 3) add("邮件 .eml：先做钓鱼邮件研判，再做日志溯源", ["eml-analyze", "forensic-trace", "strings"]);
+  else if (!hints.length && /MoveTo\s+-?\d+\s*,/.test(headTxt)) add("按键精灵鼠标录制脚本：直接还原点阵 PNG", ["mouse-script", "strings"]);
   if (!hints.length) add("未知类型：魔数 + 内嵌签名 + 熵图三连", ["file-identify", "carve", "entropy-scan", "strings"]);
   return hints;
 }

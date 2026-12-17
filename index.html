@@ -1,70 +1,107 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="dark" data-style="ir" class="is-preboot">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>杂货铺 · EBMisc｜通用杂项工具箱</title>
-  <meta name="description" content="CTF Misc 通用工具箱：编码解码、图片/音频/文档隐写、文件结构、流量取证、日志分析。纯前端、零外发。" />
+  <title>杂货铺 · 通用杂项工具箱</title>
+  <meta name="description" content="杂货铺 · 通用杂项工具箱：CTF Misc 方向编码解码、图片/音频/文档隐写、文件结构、流量取证、日志分析。纯前端、零外发。" />
   <meta name="author" content="圆肖" />
-  <meta name="theme-color" content="#8f3d33" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%238f3d33'/%3E%3Cpath d='M8 12l8-3.5 8 3.5-8 3.5-8-3.5Z' fill='none' stroke='%23ffdad3' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M8 12v8l8 3.5 8-3.5v-8M16 15.5v8' fill='none' stroke='%23ffdad3' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#15181b" />
+  <!-- 启动前隐藏页面：等 main.js 先从本机 ui.conf.json 读回保存的外观，再显示首屏，避免闪一下默认模板 -->
+  <style>html.is-preboot body { visibility: hidden; }</style>
+  <!-- 首屏前先按浏览器本地选择套用风格 / 昼夜 / 动效（本机服务偏好由 main.js 启动时覆盖为最新保存值） -->
+  <script>
+    (function () {
+      var d = document.documentElement;
+      d.classList.add("is-preboot");
+      try {
+        var s = localStorage.getItem("ebmisc.style");
+        if (s && /^(ir|soc|kali|analyst)$/.test(s)) d.dataset.style = s;
+        var t = localStorage.getItem("ebmisc.theme");
+        if (t === "light" || t === "dark") d.dataset.theme = t;
+        else if (t === "system" && window.matchMedia) d.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        var m = localStorage.getItem("ebmisc.motion");
+        if (m === "1" || (m === null && window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) d.classList.add("reduce-motion");
+      } catch (e) {}
+      // 兜底：模块加载失败或本机服务无响应时，最多隐藏 2.6 秒后照常显示
+      setTimeout(function () { d.classList.remove("is-preboot"); }, 2600);
+    })();
+  </script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23c62828'/%3E%3Cpath d='M9 10h14v3H12v3h10v3H12v3h11v3H9z' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="src/ui/app.css" />
   <link rel="stylesheet" href="src/ui/envPanel.css" />
+  <link rel="stylesheet" href="src/ui/ai.css" />
+  <link rel="stylesheet" href="src/ui/version.css" />
+  <link rel="stylesheet" href="src/ui/localtools.css" />
   <script type="module" src="src/main.js"></script>
 </head>
 <body>
-  <!-- ============ 顶栏 ============ -->
-  <header class="topbar">
-    <div class="topbar-brand">
-      <div class="brand-mark" id="brandMark" aria-hidden="true"></div>
-      <div class="brand-text">
-        <span class="brand-title">杂货铺</span>
-        <span class="brand-sub">EBMisc · by <b>圆肖</b></span>
+  <!-- ============ 顶栏：一级导航 + 案卷号 ============ -->
+  <header class="ir-top">
+    <div class="ir-brand" data-go="#/home" title="回到指挥板">
+      <div class="ir-brand-mark" id="brandMark" aria-hidden="true"></div>
+      <div class="ir-brand-text">
+        <span class="ir-brand-t">杂货铺 · 通用杂项工具箱</span>
+        <span class="ir-brand-s">CTF Misc 工具集 · 零外发 · v1.3.0</span>
       </div>
     </div>
 
-    <div class="topbar-search">
-      <svg class="ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Z M15.5 15.5 20 20"/></svg>
-      <input type="text" id="opSearchInput" placeholder="搜索操作 / 编码 / 隐写 / 流量…" spellcheck="false" autocomplete="off" />
-      <kbd class="search-kbd">Ctrl K</kbd>
-      <div class="search-panel" id="opSearchPanel"></div>
-    </div>
+    <nav class="ir-nav" id="topNav" aria-label="主导航"></nav>
 
-    <div class="topbar-actions">
-      <button class="icon-btn" id="btnMenu" title="菜单" aria-label="菜单">
-        <svg class="ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    <div class="ir-top-right">
+      <div class="topbar-search ir-search">
+        <svg class="ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Z M15.5 15.5 20 20"/></svg>
+        <input type="text" id="opSearchInput" placeholder="搜索 194 个操作…" spellcheck="false" autocomplete="off" />
+        <kbd class="search-kbd">Ctrl K</kbd>
+        <div class="search-panel" id="opSearchPanel"></div>
+      </div>
+      <div class="ir-case" title="本地会话案卷号（仅存本机浏览器）">CASE <b id="caseNo">#EB-00000000-01</b> · 本地会话</div>
+      <button class="icon-btn" id="btnMenu" title="展开 / 收起图标轨" aria-label="菜单">
+        <svg class="ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <button class="icon-btn" id="btnAbout" title="关于">
-        <svg class="ic" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 11v6M12 8h.01"/></svg>
+        <svg class="ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 11v6M12 8h.01"/></svg>
         <span class="label">关于</span>
       </button>
-      <button class="icon-btn" id="btnEnv" title="环境" aria-haspopup="dialog"></button>
     </div>
   </header>
 
-  <div class="layout">
-    <nav class="sidenav" id="sidenav"></nav>
+  <div class="ir-body">
+    <!-- 左侧极窄图标轨（看板 / 操作库 / 解题 / AI / 手册 / 脚本 / 环境） -->
+    <nav class="ir-rail" id="sidenav" aria-label="图标轨导航"></nav>
     <main class="workspace" id="workspace"></main>
   </div>
+
+  <!-- ============ 底部状态栏 ============ -->
+  <footer class="ir-statusbar" id="statusBar">
+    <span class="sb-ready" id="sbReady">● READY</span>
+    <span>OPS <b id="sbOps">194</b></span>
+    <span>SCRIPTS <b id="sbScripts">39/39</b></span>
+    <span>KB <b id="sbKb">32</b></span>
+    <span class="sb-flag" id="sbFlags">FLAG ×0</span>
+    <span class="sb-route" id="sbRoute">/ 指挥板</span>
+    <span class="sb-r">杂货铺 · 通用杂项工具箱 · 零外发 · v1.3.0</span>
+  </footer>
 
   <script>
     // 品牌图标（避免额外请求）
     document.getElementById("brandMark").innerHTML =
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">' +
-      '<path d="M3 7l9-4 9 4-9 4-9-4Z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>';
+      '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">' +
+      '<path d="M5 5h14v3H9v2.5h8v3H9V16h10v3H5z" fill="currentColor" stroke="none"/></svg>';
 
     // file:// 兜底：ES module 会被浏览器同源策略拦住，主程序根本不会加载，
     // 所以这段必须是普通内联脚本，抢在模块失败之前把原因说清楚。
     (function () {
       if (location.protocol !== "file:") return;
+      document.documentElement.classList.remove("is-preboot");
       var css = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;"
-        + "background:#1a1211;color:#ffdad3;font:14px/1.75 'Microsoft YaHei UI','Segoe UI',sans-serif;padding:24px;";
-      var box = "max-width:560px;border:2px dashed #c86f5e;border-radius:16px;padding:28px 32px;background:#241a18;";
-      var code = "font-family:Consolas,monospace;background:#3a2622;padding:2px 7px;border-radius:5px;color:#ffb4a8;";
+        + "background:#0f1113;color:#e8eaed;font:14px/1.75 'Microsoft YaHei UI','Segoe UI',sans-serif;padding:24px;";
+      var box = "max-width:560px;border:2px dashed #ff4d4f;border-radius:8px;padding:28px 32px;background:#15181b;";
+      var code = "font-family:Consolas,monospace;background:#23282d;padding:2px 7px;border-radius:3px;color:#ff8a8c;";
       var el = document.createElement("div");
       el.setAttribute("style", css);
       el.innerHTML = '<div style="' + box + '">'
-        + '<div style="font-size:19px;font-weight:700;margin-bottom:12px;color:#ffb4a8">需要用本地服务打开</div>'
+        + '<div style="font-size:19px;font-weight:700;margin-bottom:12px;color:#ff8a8c">需要用本地服务打开</div>'
         + '<p style="margin:0 0 10px">你现在是用 <span style="' + code + '">file://</span> 直接打开的。浏览器会拦下 ES module、'
         + 'WebAssembly 与 Web Worker，页面因此停在空白状态。</p>'
         + '<p style="margin:0 0 10px">这不是缺少文件，也不需要联网。双击目录里的 '

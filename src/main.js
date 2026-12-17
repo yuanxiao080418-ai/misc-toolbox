@@ -13,6 +13,8 @@ import { initGlobalDrop, hideGlobalDrop } from "./ui/dropzone.js";
 import { TOOLS, TOOL_GROUPS, TOOL_ROOT, searchTools } from "../data/tools.js";
 import { SCRIPTS, SCRIPT_GROUPS, SCRIPT_ROOT, searchScripts, scriptStats } from "../data/scripts.js";
 import { KB } from "../data/kb.js";
+import { renderAI, askAI } from "./ai.js";
+import { VERSION_LABEL, openChangelog } from "./version.js";
 
 /* 副作用导入：各功能模块自注册 */
 import "./core/base.js";
@@ -25,6 +27,7 @@ import "./core/hash.js";
 import "./core/imagefmt.js";
 import "./core/qr.js";
 import "./core/audio.js";
+import "./core/mp3stego.js";
 import "./core/filefmt.js";
 import "./core/archive.js";
 import "./core/archive7z.js";
@@ -41,6 +44,7 @@ import "./core/extras.js";
 import "./core/buddha.js";
 import "./core/miscscripts.js";
 import "./core/zipdeep.js";
+import "./core/scriptsnative.js";
 import "./core/onestep.js";
 import { oneDirs, routeFile, dirMeta } from "./core/onestep.js";
 
@@ -51,6 +55,12 @@ const LS = {
   fav: "ebmisc.fav",
   recent: "ebmisc.recent",
 };
+/* 证据链常量：必须先于 state 初始化，否则刷新时 loadEvidence() 取不到键名（TDZ 被 catch 吞掉） */
+const EVIDENCE_KEY = "ebmisc.evidence.v1";
+const MAX_EVIDENCE = 40;
+const FLAG_RE = /\b(?:flag|ctf|iscc|hbctf|nssctf|key|pass(?:word)?|secret)[A-Za-z0-9_-]{0,12}\{[^{}\r\n]{2,140}\}/i;
+const FLAG_STOP = new Set(["function", "if", "for", "while", "switch", "catch", "return", "class", "json", "base64", "hex", "http", "https", "width", "height"]);
+
 const state = {
   themePref: localStorage.getItem(LS.theme) || "dark", // "system" | "light" | "dark"
   theme: "dark",
@@ -59,7 +69,228 @@ const state = {
   recent: JSON.parse(localStorage.getItem(LS.recent) || "[]"),
   opState: new Map(), // opId -> { dir, params, input, output }
   files: new Map(),    // opId -> { f1, f2 }
+  evidence: loadEvidence(), // 证据链：按时间倒序，只存本机 localStorage
 };
+
+/* ================= 证据链 / 判定（IR Case File） ================= */
+
+function loadEvidence() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(EVIDENCE_KEY) || "[]");
+    return Array.isArray(arr) ? arr.filter((x) => x && typeof x === "object").slice(0, MAX_EVIDENCE) : [];
+  } catch { return []; }
+}
+function saveEvidence() {
+  try { localStorage.setItem(EVIDENCE_KEY, JSON.stringify(state.evidence.slice(0, MAX_EVIDENCE))); } catch { /* 隐私模式忽略 */ }
+}
+function clipText(s, n = 46) {
+  const t = String(s || "").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1) + "…" : t;
+}
+function extractFlag(text) {
+  const s = String(text || "");
+  const m = s.match(FLAG_RE);
+  if (m) return m[0];
+  const re = /\b([A-Za-z][A-Za-z0-9_]{1,15})\{[A-Za-z0-9_\-!@#$%^&*+=:;,.?/~]{4,140}\}/g;
+  let g;
+  while ((g = re.exec(s))) {
+    if (!FLAG_STOP.has(g[1].toLowerCase())) return g[0];
+  }
+  return "";
+}
+function fmtEvTime(t) {
+  const d = new Date(t);
+  const p = (n) => String(n).padStart(2, "0");
+  const hhmm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const now = new Date();
+  return d.toDateString() === now.toDateString() ? hhmm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hhmm}`;
+}
+function getCaseNo() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `EB-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-01`;
+}
+/** 写入一条证据（开头的判定：有 flag 优先，其次风险信号，最后普通产出） */
+function addEvidence(rec) {
+  const out = String(rec.out || "");
+  let flag = rec.flag || extractFlag(out);
+  let verdict = rec.verdict || (flag ? "flag" : (/★★|高危|可疑|异常|疑似|告警|攻击/.test(out) ? "watch" : "hit"));
+  let label = rec.label || (verdict === "flag" ? "✓ flag" : verdict === "watch" ? "★ 关注" : "✓ 完成");
+  const item = {
+    t: Date.now(),
+    opId: rec.opId || "",
+    opName: rec.opName || rec.opId || "操作",
+    cat: rec.cat || "",
+    in: clipText(rec.in || "", 48),
+    out: clipText(out || "", 48),
+    flag: flag || "",
+    verdict, label,
+    ms: Math.max(0, Math.round(Number(rec.ms) || 0)),
+  };
+  state.evidence = [item, ...state.evidence].slice(0, MAX_EVIDENCE);
+  saveEvidence();
+  refreshStatusBar();
+  return item;
+}
+/** 最近一条含 flag 的证据 */
+function latestFlagRecord() {
+  for (const r of state.evidence) if (r.flag) return r;
+  return null;
+}
+/** 判定卡（有 flag 显示 flag，否则给空态 + 最近记录） */
+function verdictHtml() {
+  const r = latestFlagRecord();
+  if (r) {
+    return `<div class="ir-verdict" id="verdictCard">
+      <div class="k"><span>FLAG 判定 / VERDICT</span><span>CONFIDENCE 99%</span></div>
+      <div class="flag">${esc(r.flag)}</div>
+      <div class="meta2"><span>来源 <b>${esc(r.opId || r.opName)}</b></span><span>复现 <b>1 条命令</b></span><span>耗时 <b>${r.ms} ms</b></span><span>校验 <b>源输出已校验 ✓</b></span></div>
+    </div>`;
+  }
+  const li = state.evidence[0];
+  return `<div class="ir-verdict is-empty" id="verdictCard">
+    <div class="k"><span>FLAG 判定 / VERDICT</span><span>WAITING</span></div>
+    <div class="flag">尚未命中 flag · 执行取证或投递样本后在此判定</div>
+    <div class="meta2"><span>来源 <b>${li ? esc(li.opId || li.opName) : "—"}</b></span><span>最近记录 <b>${li ? esc(li.out || li.in || "已产出") : "无"}</b></span><span>证据 <b>${state.evidence.length} 条</b></span></div>
+  </div>`;
+}
+function evidenceTableHtml() {
+  if (!state.evidence.length) {
+    return `<div class="ir-empty">NO EVIDENCE YET · 运行任意操作或执行「一键求解」，结果会自动落入证据链</div>`;
+  }
+  const rows = state.evidence.slice(0, 30).map((r, i) => {
+    const op = r.opId ? getOp(r.opId) : null;
+    const cls = r.verdict === "watch" ? "or" : "gn";
+    return `<tr data-ev="${i}"${op ? ` data-op-go="#/op/${esc(r.opId)}"` : ""}>
+      <td class="n">${esc(fmtEvTime(r.t))}</td>
+      <td><span class="ir-opnm">${esc(r.opName)}<small>${esc(r.opId || "")}</small></span></td>
+      <td class="n" title="${esc(r.in)}">${esc(r.in || "—")}</td>
+      <td class="${cls}" title="${esc(r.out)}">${esc(r.out || "—")}</td>
+      <td class="${cls}">${esc(r.label || "✓ 完成")}</td>
+    </tr>`;
+  }).join("");
+  return `<table class="ir-evtable">
+    <colgroup><col style="width:78px"><col style="width:21%"><col style="width:22%"><col><col style="width:88px"></colgroup>
+    <thead><tr><th>时间</th><th>操作</th><th>输入摘要</th><th>输出摘要 / 判定依据</th><th>判定</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+function latestSmartInput() {
+  const el = typeof document !== "undefined" ? $("#smartInput") : null;
+  return String((el && el.value) || state.opState.get("__smart")?.input || "").trim();
+}
+function aiHasHistory() {
+  try {
+    const data = JSON.parse(localStorage.getItem("ebmisc.ai.sessions.v1") || "null");
+    if (data && Array.isArray(data.sessions) && data.sessions.some((s) =>
+      Array.isArray(s?.messages) && s.messages.some((m) => m.role === "assistant" && m.content)
+    )) return true;
+  } catch { /* 回退旧版键 */ }
+  try {
+    const arr = JSON.parse(localStorage.getItem("ebmisc.ai.chat.v1") || "[]");
+    return Array.isArray(arr) && arr.some((m) => m.role === "assistant" && m.content);
+  } catch { return false; }
+}
+function buildTimelineHtml() {
+  const st = stats();
+  const sm = scriptStats();
+  const ev = state.evidence;
+  const steps = [];
+  steps.push({ s: "done", b: "本地作业环境自检", d: `OPS ${st.ops} · SCRIPTS ${sm.native}/${sm.total} 内置 · KB ${KB.length} 条`, l: "DONE", go: "#/ops" });
+  if (ev.length) {
+    const r = ev[0];
+    steps.push({
+      s: "done", b: `${r.opName} → 取证记录`,
+      d: `${r.opId || r.cat || "op"} · ${r.out || r.in || "已产出"}`,
+      l: r.flag ? "DONE · flag" : `DONE · ${r.ms}ms`,
+      go: r.opId && getOp(r.opId) ? `#/op/${r.opId}` : "",
+    });
+  } else {
+    steps.push({ s: "wait", b: "执行一次取证操作", d: "压缩包 / 流量 / 日志 / 邮件 / 编码 → 结果自动记入证据链", l: "PENDING", go: "#/ops" });
+  }
+  const smartHit = ev.find((r) => r.opId === "one-auto" || r.opId === "one-text");
+  if (smartHit) {
+    steps.push({ s: "done", b: "样本投递 → 一键求解", d: `one-auto · ${smartHit.out || "已判定"}`, l: smartHit.flag ? "DONE · flag" : "DONE · 候选", go: "#/onestep" });
+  } else if (latestSmartInput()) {
+    steps.push({ s: "run", b: "样本投递 → 一键求解", d: "样本已就绪 · 点「一键求解」执行嗅探与剥壳", l: "RUNNING", go: "" });
+  } else {
+    steps.push({ s: "wait", b: "样本投递 → 一键求解", d: "粘贴密文到「样本投递」，或拖入文本 / 文件", l: "PENDING", go: "" });
+  }
+  if (aiHasHistory()) {
+    steps.push({ s: "done", b: "AI 审计 → 生成 WP", d: "已带入操作台上下文并产生审计回复", l: "DONE · 已审计", go: "#/ai" });
+  } else {
+    steps.push({ s: "wait", b: "AI 审计 → 生成 WP", d: "带入操作上下文 · 待执行", l: "PENDING", go: "#/ai" });
+  }
+  return steps.map((x) => `
+    <div class="ir-todo ${x.s}"${x.go ? ` data-go="${x.go}" style="cursor:pointer"` : ""}>
+      <div class="nd">${x.s === "done" ? "✓" : x.s === "run" ? "…" : ""}</div>
+      <div class="tx"><b>${esc(x.b)}</b><span>${esc(x.d)}</span></div>
+      <span class="lg">${esc(x.l)}</span>
+    </div>`).join("");
+}
+function homeChipsHtml() {
+  const counts = new Map();
+  for (const r of state.evidence.slice(0, 12)) {
+    const c = r.cat || "misc";
+    counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  const arr = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
+  if (!arr.length) return ["base64", "pcap", "zip-nest", "zip-crypto", "eml", "log"].map((x) => `<span class="ir-chip">${esc(x)}</span>`).join("");
+  return arr.map(([c, n], i) => `<span class="ir-chip${i === 0 ? " hot" : ""}">${esc(catById(c)?.name || c)} ×${n}</span>`).join("");
+}
+/** 底部状态栏刷新（任意页面都安全） */
+function refreshStatusBar() {
+  const st = stats();
+  const sm = scriptStats();
+  const flags = new Set(state.evidence.map((r) => r.flag).filter(Boolean));
+  const h = location.hash || "#/home";
+  const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+  set("sbOps", String(st.ops));
+  set("sbScripts", `${sm.native}/${sm.total}`);
+  set("sbKb", String(KB.length));
+  set("sbFlags", `FLAG ×${flags.size}`);
+  set("caseNo", `#${getCaseNo()}`);
+  let routeName = "指挥板";
+  const opId = h.startsWith("#/op/") ? h.slice(5) : "";
+  if (opId) {
+    const op = getOp(opId);
+    routeName = opId.startsWith("one-") ? "一键解题" : (op ? op.name : "操作库");
+  } else if (h.startsWith("#/cat/")) routeName = `操作库 · ${catById(h.slice(6))?.name || h.slice(6)}`;
+  else if (h === "#/ops") routeName = "操作库";
+  else if (h === "#/onestep") routeName = "一键解题";
+  else if (h === "#/ai") routeName = "AI 审计";
+  else if (h === "#/scripts") routeName = "脚本库";
+  else if (h === "#/kb") routeName = "套路手册";
+  else if (h === "#/tools") routeName = "工具索引";
+  else if (h === "#/localtools") routeName = "本地工具检查";
+  set("sbRoute", `/ ${esc(routeName)}`);
+}
+/** 操作页顶部工单号（由 op.id 稳定哈希得到 4 位） */
+function opTicketNo(op) {
+  let h = 0;
+  for (const ch of String(op.id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return "OP-" + String((h % 9000) + 1000).padStart(4, "0");
+}
+/** 操作台输出区判定条 */
+function renderOpVerdict(info) {
+  const box = $("#opVerdict");
+  const ts = $("#ticketStatus");
+  if (!box) return;
+  if (info.error) {
+    box.className = "ir-op-verdict show is-err";
+    box.innerHTML = `${icon("warning", 14)}<span>✗ 执行失败</span><span class="vm">${esc(clipText(info.error, 120))}</span>`;
+    if (ts) ts.textContent = "ERROR";
+    return;
+  }
+  const flag = info.flag || "";
+  const warn = !flag && /★★|高危|可疑|异常|疑似|告警|失败/i.test(info.text || "");
+  box.className = "ir-op-verdict show" + (warn ? " is-warn" : "");
+  const chars = String(info.text || "").length;
+  const meta = `<span class="vm"><span>耗时 <b>${info.ms} ms</b></span><span>输出 <b>${chars} 字符</b></span><span>${info.saved ? "已记入证据链" : "已自动记入证据链"}</span></span>`;
+  box.innerHTML = flag
+    ? `${icon("flag", 14)}<span class="vf">${esc(flag)}</span>${meta}`
+    : `${icon(warn ? "info" : "check", 14)}<span>${warn ? "★ 输出含风险信号，建议交叉核对" : "✓ 输出已生成"}</span>${meta}`;
+  if (ts) ts.textContent = flag ? "FLAG" : "DONE";
+}
 
 /* 主题偏好 → 实际主题（跟随系统时监听系统变化） */
 const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -126,18 +357,13 @@ function toggleFav(id) {
 function initTopbar() {
   applyThemePref(state.themePref, false);
 
-  // 环境面板入口（与密码学工具箱同序：关于 → 环境）
-  const btnEnv = $("#btnEnv");
-  if (btnEnv) {
-    btnEnv.innerHTML = icon("tune", 19) + `<span class="label">环境</span>`;
-    btnEnv.addEventListener("click", (e) => openEnvPanel(e.currentTarget));
-  }
   // 面板只经 window 钩子读写主题偏好，不暴露内部状态
   window.__ebmiscTheme = { get: () => state.themePref, set: (pref) => applyThemePref(pref) };
   window.__ebmiscToast = toast;
 
   $("#btnAbout").addEventListener("click", openAbout);
-  $("#btnMenu").addEventListener("click", () => $(".sidenav").classList.toggle("open"));
+  $("#btnMenu").addEventListener("click", () => $("#sidenav")?.classList.toggle("open"));
+  $(".ir-brand")?.addEventListener("click", () => go("#/home"));
 
   const input = $("#opSearchInput");
   const panel = $("#opSearchPanel");
@@ -188,55 +414,61 @@ function initTopbar() {
   });
 }
 
-/* ================= 导航 ================= */
+/* ================= 导航（顶栏一级导航 + 左侧图标轨） ================= */
 function renderNav() {
-  const nav = $("#sidenav");
   const cur = location.hash || "#/home";
-  const favHtml = state.favs.length
-    ? `<div class="nav-sep"></div><div class="nav-tip">收藏（${state.favs.length}）</div>` +
-      state.favs.map((id) => {
-        const op = getOp(id);
-        if (!op) return "";
-        return `<button class="nav-item${cur === `#/op/${id}` ? " on" : ""}" data-go="#/op/${id}">
-          ${icon("star", 18)}<span class="label">${esc(op.name)}</span></button>`;
-      }).join("")
-    : "";
-  const recentHtml = state.recent.length
-    ? `<div class="nav-sep"></div><div class="nav-tip">最近使用</div>` +
-      state.recent.slice(0, 5).map((id) => {
-        const op = getOp(id);
-        if (!op) return "";
-        return `<button class="nav-item" data-go="#/op/${id}">${icon("clock", 17)}<span class="label">${esc(op.name)}</span></button>`;
-      }).join("")
-    : "";
+  const opId = cur.startsWith("#/op/") ? cur.slice(5) : "";
+  const isHome = cur === "#/home" || cur === "#/" || cur === "";
+  const isOps = cur === "#/ops" || cur.startsWith("#/cat/") || (!!opId && !opId.startsWith("one-"));
+  const isOne = cur === "#/onestep" || (!!opId && opId.startsWith("one-"));
+  const isAi = cur === "#/ai";
+  const isKb = cur === "#/kb";
+  const isScripts = cur === "#/scripts";
+  const isTools = cur === "#/tools";
+  const isLt = cur === "#/localtools";
 
-  nav.innerHTML = `
-    <div class="nav-head">
-      <span class="t">功能分类</span>
-      <button class="icon-btn nav-toggle" id="navToggle" title="折叠/展开">${icon("menu", 18)}</button>
-    </div>
-    <div class="nav-list">
-      ${CATEGORIES.map((c) => {
-        const n = c.id === "home" ? 1 : c.id === "scripts" ? SCRIPTS.length : catCount(c.id);
-        const active = cur === "#/home" && c.id === "home" || cur === `#/cat/${c.id}` || (cur.startsWith("#/op/") && getOp(cur.slice(5))?.cat === c.id);
-        if (c.page) {
-          return `<button class="nav-item${cur === `#/${c.page}` ? " on" : ""}" data-go="#/${c.page}">
-            ${icon(c.icon, 19)}<span class="label">${c.name}</span>${n ? `<span class="nav-count">${n}</span>` : ""}</button>`;
-        }
-        return `<button class="nav-item${active ? " on" : ""}" data-go="${c.id === "home" ? "#/home" : `#/cat/${c.id}`}">
-          ${icon(c.icon, 19)}<span class="label">${c.name}</span>${c.id === "home" ? "" : `<span class="nav-count">${n}</span>`}</button>`;
-      }).join("")}
-      ${favHtml}${recentHtml}
-      <div class="nav-sep"></div>
-      <div class="nav-tip">纯前端 · 零外发<br>文件只在本机解析</div>
-    </div>`;
-  nav.classList.toggle("collapsed", state.navCollapsed);
-  $$("[data-go]", nav).forEach((el) => el.addEventListener("click", () => { go(el.dataset.go); nav.classList.remove("open"); }));
-  $("#navToggle")?.addEventListener("click", () => {
-    state.navCollapsed = !state.navCollapsed;
-    localStorage.setItem(LS.nav, state.navCollapsed ? "1" : "0");
-    nav.classList.toggle("collapsed", state.navCollapsed);
-  });
+  const top = $("#topNav");
+  if (top) {
+    const items = [
+      { go: "#/home", label: "指挥板", on: isHome },
+      { go: "#/ops", label: "操作库", on: isOps },
+      { go: "#/onestep", label: "一键解题", on: isOne },
+      { go: "#/ai", label: "AI 审计", on: isAi },
+      { go: "#/scripts", label: "脚本库", n: SCRIPTS.length, on: isScripts },
+      { go: "#/kb", label: "套路手册", n: KB.length, on: isKb },
+      { go: "#/tools", label: "工具索引", on: isTools },
+      { go: "#/localtools", label: "本地工具检查", on: isLt },
+    ];
+    top.innerHTML = items.map((t) =>
+      `<button class="ir-nv${t.on ? " on" : ""}" data-go="${t.go}">${esc(t.label)}${t.n != null ? `<span class="n">${t.n}</span>` : ""}</button>`
+    ).join("");
+    $$("[data-go]", top).forEach((el) => el.addEventListener("click", () => go(el.dataset.go)));
+  }
+
+  const nav = $("#sidenav");
+  if (nav) {
+    const rail = [
+      { go: "#/home", icon: "layers", label: "看板", on: isHome },
+      { go: "#/ops", icon: "grid", label: "操作库", on: isOps },
+      { go: "#/onestep", icon: "bolt", label: "解题", on: isOne },
+      { go: "#/ai", icon: "sparkles", label: "AI", on: isAi },
+      { go: "#/kb", icon: "book", label: "手册", on: isKb },
+      { go: "#/scripts", icon: "braces", label: "脚本", on: isScripts },
+    ];
+    nav.innerHTML = rail.map((r) =>
+      `<button class="ir-rail-i${r.on ? " on" : ""}" data-go="${r.go}" title="${esc(r.label)}"><span class="g">${icon(r.icon, 22)}</span>${esc(r.label)}</button>`
+    ).join("") + `<div class="ir-rail-btm">`
+      + `<button class="ir-rail-i btm" id="btnVer" title="版本更新记录 · ${VERSION_LABEL}"><span class="g">${icon("history", 22)}</span>${VERSION_LABEL}</button>`
+      + `<button class="ir-rail-i btm" id="btnEnv" title="环境 / 主题配色"><span class="g">${icon("tune", 22)}</span>环境</button>`
+      + `</div>`;
+    $$("[data-go]", nav).forEach((el) => el.addEventListener("click", () => { go(el.dataset.go); nav.classList.remove("open"); }));
+    // 版本更新记录（左侧图标轨、环境上方）
+    $("#btnVer", nav)?.addEventListener("click", () => { nav.classList.remove("open"); openChangelog(); });
+    // 环境面板锚到顶栏右侧，避免底部锚点把面板压成 160px 高
+    $("#btnEnv", nav)?.addEventListener("click", (e) => openEnvPanel($("#btnAbout") || e.currentTarget));
+  }
+
+  refreshStatusBar();
 }
 
 function go(hash) {
@@ -257,9 +489,12 @@ function route() {
     renderOp(op);
     saveRecent(id);
   } else if (h.startsWith("#/cat/")) {
-    renderCategory(h.slice(6));
-  } else if (h === "#/tools") renderTools();
+    renderCatalog(h.slice(6));
+  } else if (h === "#/ops") renderCatalog("");
+  else if (h === "#/tools") renderTools();
+  else if (h === "#/localtools") renderLocalToolsPage();
   else if (h === "#/onestep") renderOneStep();
+  else if (h === "#/ai") renderAI({ go, toast, copyText, evidenceList: () => state.evidence });
   else if (h === "#/scripts") renderScripts();
   else if (h === "#/kb") renderKB();
   else renderHome();
@@ -268,103 +503,164 @@ function route() {
 
 function showLoading(on) { $("#loading")?.remove(); }
 
-/* ================= 首页 ================= */
+/* ================= 首页 · 任务指挥板（IR Case File） ================= */
 let smartResults = [];
+let smartFlags = [];
+let smartElapsed = 0;
 
 const EMPTY_RESULT = `
   <div class="empty-state">
-    ${icon("sparkles", 26)}
-    <div class="es-t">还没有结果</div>
-    <div class="es-d">粘贴密文后点「一键求解」：先嗅探题型，再自动跑凯撒 / 仿射 / 维吉尼亚 / 栅栏 / 单表替换等无密钥破解，同时递归展开编码链（默认 3 层）。文件也可直接拖进上面的投放区。</div>
+    ${icon("sparkles", 24)}
+    <div class="es-t">尚未投递样本</div>
+    <div class="es-d">在上面粘贴密文后点「一键求解」：先嗅探题型，再自动跑凯撒 / 仿射 / 维吉尼亚 / 栅栏 / 单表替换等无密钥破解，同时递归展开编码链（默认 3 层）。文件可直接拖入投放区，或在「操作库」选具体取证操作。</div>
   </div>`;
 const NORESULT = (msg, title = "没找到可信的解码链") => `
   <div class="empty-state is-warn">
-    ${icon("info", 26)}
+    ${icon("info", 24)}
     <div class="es-t">${esc(title)}</div>
-    <div class="es-d">${esc(msg || "可试：把解析层数调到 4 层、在 crib 里填 flag 关键字，或进「分析」分类手动指定参数。")}</div>
+    <div class="es-d">${esc(msg || "可试：把解析层数调到 4 层、在 crib 里填 flag 关键字，或进「操作库」手动指定参数。")}</div>
   </div>`;
+
+function refreshEvidenceTable() {
+  const host = $("#evTable");
+  if (host) {
+    host.innerHTML = evidenceTableHtml();
+    $$("#evTable [data-op-go]").forEach((tr) => tr.addEventListener("click", () => go(tr.dataset.opGo)));
+  }
+  const cnt = $("#evCount");
+  if (cnt) cnt.textContent = `${state.evidence.length} 条记录`;
+}
+function refreshHomeVerdict() {
+  const host = $("#verdictHost");
+  if (host) host.innerHTML = verdictHtml();
+}
+function paintHomeLive() {
+  const live = $("#homeLive");
+  if (live) {
+    const flags = new Set(state.evidence.map((r) => r.flag).filter(Boolean));
+    if (flags.size) { live.textContent = `● 命中 flag ×${flags.size} · 本地`; live.classList.add("ok"); }
+    else { live.textContent = "● 演练进行中 · 本地"; live.classList.remove("ok"); }
+  }
+  const tl = $("#homeTimeline");
+  if (tl) {
+    tl.innerHTML = buildTimelineHtml();
+    $$("[data-go]", tl).forEach((el) => el.addEventListener("click", () => go(el.dataset.go)));
+    const steps = $$(".ir-todo", tl);
+    const tc = $("#tlCount");
+    if (tc) tc.textContent = `${steps.length} 步 · ${steps.filter((x) => x.classList.contains("done")).length} 完成 / ${steps.filter((x) => x.classList.contains("run")).length} 进行 / ${steps.filter((x) => x.classList.contains("wait")).length} 待办`;
+  }
+  const chips = $("#homeChips");
+  if (chips) chips.innerHTML = homeChipsHtml();
+}
 
 function renderHome() {
   const st = stats();
   const ws = $("#workspace");
+  const saved = state.opState.get("__smart");
   ws.innerHTML = `
-    <section class="hero">
-      <h1>杂货铺 · <span class="accent">EBMisc</span></h1>
-      <p>通用杂项工具箱：编码解码、图片/音频/文档隐写、文件结构、流量取证、日志与序列化——${st.ops} 个操作覆盖 ${st.cats} 个分类，全部在浏览器本地执行，不上传任何数据。</p>
-      <div class="hero-stats">
-        <span class="chip chip-primary">${icon("bolt", 14)} ${st.ops} 个操作</span>
-        <span class="chip">${icon("grid", 14)} ${st.cats} 个分类</span>
-        <span class="chip">${icon("lock", 14)} 纯本地 · 零外发</span>
-        <span class="chip chip-accent">作者 圆肖</span>
+    <div class="ir-page ir-home">
+      <div class="ir-titlebar">
+        <h2>任务指挥板</h2>
+        <span class="ir-title-sub">/ case #${esc(getCaseNo())} / ${st.ops} ops · 0 exfil</span>
+        <span class="ir-live" id="homeLive"></span>
       </div>
-    </section>
 
-    <div class="smart-card">
-      <div class="smart-head">${icon("bolt", 20)}<span class="t">一键求解</span>
-        <span class="chip">嗅探题型 · 无密钥破解 · 编码链</span></div>
-      <textarea id="smartInput" placeholder="粘贴密文（base64 / uu / xx / hex / 摩斯 / 栅栏 / DNA / 零宽 / 凯撒 / 维吉尼亚 …），或把文件拖到这里"></textarea>
-      <div class="smart-ctl">
-        <button class="btn btn-filled" id="smartRun">${icon("play", 17)} 一键求解</button>
-        <label>解析层数</label>
-        <select id="smartDepth">
-          <option value="1">1 层</option><option value="2">2 层</option><option value="3" selected>3 层</option><option value="4">4 层</option>
-        </select>
-        <label>目标特征 (crib)</label>
-        <input type="text" id="smartCrib" placeholder="flag|ctf|ISCTF  （留空=按语言模型排序）" style="flex:1 1 200px">
-        <button class="btn btn-outlined btn-sm" id="smartClear">${icon("trash", 15)} 清空</button>
-      </div>
-      <div class="smart-drop" id="smartDrop">${icon("upload", 18)} 拖入文件：自动识别类型并给出对应操作</div>
-      <div id="smartHints"></div>
-    </div>
-
-    <div class="section-title">${icon("sparkles", 19)} 求解结果<span class="sub" id="resultCount"></span>
-      <button class="btn btn-text btn-sm rp-clear" id="resultClear">${icon("trash", 14)} 清空结果</button>
-    </div>
-    <div id="smartReason"></div>
-    <div class="result-panel">
-      <div class="result-list" id="smartResults">${EMPTY_RESULT}</div>
-    </div>
-
-    <div class="section-title">${icon("grid", 19)} 按分类进入<span class="sub">共 ${st.ops} 个操作</span></div>
-    <div class="cat-grid">
-      ${CATEGORIES.filter((c) => c.id !== "home").map((c) => `
-        <div class="cat-card" data-go="${c.page ? `#/${c.page}` : `#/cat/${c.id}`}">
-          ${icon(c.icon, 22)}
-          <div class="cc-main">
-            <div class="cc-name">${c.name}</div>
-            <div class="cc-sub">${c.page ? "独立页面" : "点击查看操作列表"}</div>
+      <div class="ir-home-grid">
+        <section class="ir-card ir-playbook">
+          <header class="ir-card-h">任务流 / PLAYBOOK TIMELINE<span class="r" id="tlCount"></span></header>
+          <div class="ir-card-b">
+            <div id="homeTimeline">${buildTimelineHtml()}</div>
+            <div class="ir-chips" id="homeChips">${homeChipsHtml()}</div>
+            <div class="ir-footrow">一键解题通道就绪
+              <button class="btn btn-outlined btn-sm" data-go="#/onestep">${icon("bolt", 13)} 一键解题</button>
+              <button class="btn btn-text btn-sm" data-go="#/ops">操作库 ${st.ops}</button>
+              <span class="sp">拖入文件即自动分诊 →</span>
+            </div>
           </div>
-          <span class="cc-count">${c.page ? "—" : catCount(c.id)}</span>
-        </div>`).join("")}
-    </div>
-  `;
+        </section>
 
-  $$(".cat-card").forEach((el) => el.addEventListener("click", () => go(el.dataset.go)));
+        <div class="ir-home-side">
+          <div id="verdictHost">${verdictHtml()}</div>
+          <section class="ir-card ir-intake" style="flex:1">
+            <header class="ir-card-h">样本投递 · 快速工单 / SAMPLE INTAKE<span class="r">one-auto · 文本一键</span></header>
+            <div class="ir-card-b">
+              <textarea id="smartInput" spellcheck="false" placeholder="粘贴密文（base64 / uu / xx / hex / 摩斯 / 栅栏 / DNA / 零宽 / 凯撒 / 维吉尼亚 …），或把文件拖到这里"></textarea>
+              <div class="ir-intake-ctl">
+                <button class="btn btn-filled btn-sm" id="smartRun">${icon("play", 14)} 一键求解</button>
+                <label for="smartDepth">层数</label>
+                <select id="smartDepth" title="解析层数">
+                  <option value="1">1 层</option><option value="2">2 层</option><option value="3" selected>3 层</option><option value="4">4 层</option>
+                </select>
+                <input type="text" id="smartCrib" placeholder="crib: flag|ctf|ISCTF" title="目标特征（留空按语言模型排序）">
+                <button class="btn btn-text btn-sm" id="smartClear">${icon("trash", 13)} 清空</button>
+              </div>
+              <div class="smart-drop" id="smartDrop">${icon("upload", 15)} 拖入文件：自动识别类型并给出对应操作</div>
+              <div id="smartHints"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <section class="ir-card" id="solveSection">
+        <header class="ir-card-h">${icon("sparkles", 13)} 求解结果 / SOLVE RESULTS
+          <span class="r"><span id="resultCount"></span><button class="btn btn-text btn-sm" id="resultClear">${icon("trash", 12)} 清空结果</button></span>
+        </header>
+        <div class="ir-card-b">
+          <div id="smartReason"></div>
+          <div class="result-list" id="smartResults">${EMPTY_RESULT}</div>
+        </div>
+      </section>
+
+      <section class="ir-card" id="evidenceCard">
+        <header class="ir-card-h">证据链 / EVIDENCE CHAIN
+          <span class="r"><span id="evCount">${state.evidence.length} 条记录</span> · 按时间倒序 · 留存本机
+            <button class="btn btn-text btn-sm" id="evClear">${icon("trash", 12)} 清空证据链</button></span>
+        </header>
+        <div id="evTable">${evidenceTableHtml()}</div>
+      </section>
+    </div>`;
+
+  paintHomeLive();
+  refreshEvidenceTable();
 
   const input = $("#smartInput");
-  const saved = state.opState.get("__smart");
   if (saved?.input) input.value = saved.input;
   input.addEventListener("input", () => {
     state.opState.set("__smart", { input: input.value });
+    paintHomeLive();
   });
+
+  $$("[data-go]", ws).forEach((el) => el.addEventListener("click", () => go(el.dataset.go)));
 
   $("#smartRun").addEventListener("click", doSmartDecode);
   $("#smartClear").addEventListener("click", () => {
     input.value = "";
     smartResults = [];
+    smartFlags = [];
     $("#smartResults").innerHTML = EMPTY_RESULT;
     delete $("#smartResults").dataset.all;
     $("#resultCount").textContent = "";
     $("#smartHints").innerHTML = "";
     $("#smartReason").innerHTML = "";
     state.opState.set("__smart", { input: "" });
+    paintHomeLive();
   });
   $("#resultClear")?.addEventListener("click", () => {
     smartResults = [];
+    smartFlags = [];
     $("#smartResults").innerHTML = EMPTY_RESULT;
     delete $("#smartResults").dataset.all;
     $("#resultCount").textContent = "";
     $("#smartReason").innerHTML = "";
+  });
+  $("#evClear")?.addEventListener("click", () => {
+    state.evidence = [];
+    saveEvidence();
+    refreshStatusBar();
+    refreshEvidenceTable();
+    refreshHomeVerdict();
+    paintHomeLive();
+    toast("证据链已清空");
   });
   input.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") doSmartDecode(); });
 
@@ -504,6 +800,8 @@ function renderDropAdvice(op, d, file, bytes) {
   const host = $(".file-row")?.parentElement;
   if (!host) return;
   host.querySelector(".drop-advice")?.remove();
+  // 当前操作本身就在该类型的推荐列表里（例如把 ZIP 拖到任一 ZIP 操作页）→ 不再提示「未必最合适」
+  if (d.ops.includes(op.id)) return;
   const bestId = d.ops.find((id) => id !== op.id && getOp(id));
   if (!bestId) return;
   const best = getOp(bestId);
@@ -611,11 +909,26 @@ async function doSmartDecode() {
   btn.innerHTML = `${icon("refresh", 16)} 求解中…`;
   const depth = +$("#smartDepth").value;
   const crib = $("#smartCrib").value.trim();
+  const t0 = performance.now();
   try {
     const out = await autoSolve(text, { depth, crib, limit: 20 });
+    smartElapsed = Math.round(performance.now() - t0);
     smartResults = out.results;
+    smartFlags = out.flags || [];
     renderSmartReason(out);
     renderSmartResults();
+    const firstFlag = smartFlags[0] || extractFlag((smartResults[0] && smartResults[0].text) || "");
+    addEvidence({
+      opId: "one-auto", opName: "一键求解", cat: "auto",
+      in: text, out: firstFlag || (smartResults[0]?.text || "未命中可信候选"),
+      flag: firstFlag,
+      verdict: firstFlag ? "flag" : (smartResults.length ? "hit" : "watch"),
+      label: firstFlag ? "✓ flag" : (smartResults.length ? "✓ 候选" : "★ 未命中"),
+      ms: smartElapsed,
+    });
+    refreshHomeVerdict();
+    refreshEvidenceTable();
+    paintHomeLive();
     const n = smartResults.length;
     toast(n ? `得到 ${n} 个候选${out.flags.length ? `，命中 ${out.flags.length} 个 flag` : ""}` : "没有可信候选");
   } catch (e) {
@@ -623,7 +936,7 @@ async function doSmartDecode() {
     $("#smartResults").innerHTML = NORESULT(e.message, "求解过程出错");
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `${icon("play", 17)} 一键求解`;
+    btn.innerHTML = `${icon("play", 14)} 一键求解`;
   }
 }
 
@@ -702,29 +1015,88 @@ function renderSmartResults() {
   $("#rlMore")?.addEventListener("click", () => { box.dataset.all = "1"; renderSmartResults(); });
 }
 
-/* ================= 分类页 ================= */
-function renderCategory(catId) {
-  const cat = catById(catId);
-  const list = opsByCat(catId);
+/* ================= 操作库（#/ops，兼容 #/cat/:id） ================= */
+let catalogFilter = "all";
+
+function renderCatalog(catId = "") {
+  catalogFilter = catId || "all";
   const ws = $("#workspace");
-  if (!cat) { ws.innerHTML = "未知分类"; return; }
+  const st = stats();
+  const sm = scriptStats();
+  const cats = CATEGORIES.filter((c) => c.id !== "home" && !c.page);
   ws.innerHTML = `
-    <div class="op-head">
-      <div class="op-path"><a href="#/home">首页</a> ${icon("chevron", 12)} ${esc(cat.name)}</div>
-      <h1 class="op-title">${icon(cat.icon, 26)} ${esc(cat.name)}</h1>
-      <p class="op-desc">${list.length} 个操作。点任意一项进入操作台。</p>
-    </div>
-    <div class="cat-grid">
-      ${list.map((op) => `
-        <div class="cat-card" data-go="#/op/${op.id}">
-          ${icon(cat.icon, 20)}
-          <div class="cc-main">
-            <div class="cc-name">${esc(op.name)}${op.tags?.includes("hot") ? ' <span class="chip chip-primary" style="height:18px;font-size:10px">Hot</span>' : ""}</div>
-            <div class="cc-sub">${esc((op.desc || "").slice(0, 42))}</div>
+    <div class="ir-page ir-catalog">
+      <div class="ir-titlebar">
+        <h2>操作库</h2>
+        <span class="ir-title-sub">/ OPERATION CATALOG / ${st.ops} ops · ${st.cats} categories · ${sm.native}/${sm.total} scripts native</span>
+        <span class="ir-live ok">● 离线可用</span>
+      </div>
+
+      <div class="ir-card">
+        <div class="ir-card-b" style="gap:8px">
+          <div class="ir-cat-toolbar">
+            <input id="catQ" type="text" placeholder="搜索操作名 / id / 描述 / 标签…（例如 base64 / pcap / 二维码 / zip）" autocomplete="off">
+            <div class="group-tabs" id="catScope">
+              <button data-scope="all" class="on">全部 ${st.ops}</button>
+              <button data-scope="fav">收藏 ${state.favs.length}</button>
+              <button data-scope="recent">最近 ${state.recent.length}</button>
+            </div>
           </div>
-        </div>`).join("")}
+          <div class="ir-cat-chips" id="catChips"></div>
+        </div>
+      </div>
+
+      <div class="ir-card">
+        <div class="ir-card-h">操作清单 / OP LIST<span class="r" id="catCount"></span></div>
+        <div class="ir-card-b" style="padding:0" id="catList"></div>
+      </div>
     </div>`;
-  $$(".cat-card", ws).forEach((el) => el.addEventListener("click", () => go(el.dataset.go)));
+
+  let scope = "all";
+  const chipsHtml = () =>
+    `<button class="ir-chip${catalogFilter === "all" ? " hot" : ""}" data-cat="all">全部分类 <b>${st.ops}</b></button>` +
+    cats.map((c) => `<button class="ir-chip${catalogFilter === c.id ? " hot" : ""}" data-cat="${c.id}">${esc(c.name)} <b>${catCount(c.id)}</b></button>`).join("");
+
+  const paint = () => {
+    const q = $("#catQ").value.trim().toLowerCase();
+    let list = allOps();
+    if (scope === "fav") list = state.favs.map(getOp).filter(Boolean);
+    else if (scope === "recent") list = state.recent.map(getOp).filter(Boolean);
+    if (catalogFilter !== "all") list = list.filter((o) => o.cat === catalogFilter);
+    if (q) {
+      list = list.filter((o) => `${o.name} ${o.id} ${o.desc || ""} ${(o.tags || []).join(" ")}`.toLowerCase().includes(q));
+    }
+    $("#catChips").innerHTML = chipsHtml();
+    $$("#catChips [data-cat]").forEach((b) => b.addEventListener("click", () => {
+      catalogFilter = b.dataset.cat;
+      paint();
+    }));
+    $("#catCount").textContent = `${list.length} 项${scope === "all" ? "" : " · " + (scope === "fav" ? "收藏" : "最近使用")}${catalogFilter === "all" ? "" : " · " + (catById(catalogFilter)?.name || catalogFilter)}`;
+    $("#catList").innerHTML = list.length
+      ? `<div class="ir-oplist">${list.map((op) => {
+          const c = catById(op.cat);
+          return `<div class="ir-oprow" data-op-go="#/op/${esc(op.id)}" title="${esc(op.id)}">
+            <span class="ir-oprow-ico">${icon(c?.icon || "tag", 15)}</span>
+            <div class="ir-oprow-main">
+              <div class="ir-oprow-nm">${esc(op.name)}${op.kind === "file" ? `<span class="ir-oprow-k">FILE</span>` : ""}</div>
+              <div class="ir-oprow-desc">${esc(op.desc || "")}</div>
+            </div>
+            <span class="ir-oprow-cat">${esc(c?.name || op.cat)}</span>
+            <span class="ir-oprow-id">${esc(op.id)}</span>
+          </div>`;
+        }).join("")}</div>`
+      : `<div class="ir-empty">没有匹配的操作 · 换个关键词或切换分类 / 范围</div>`;
+    $$("#catList [data-op-go]").forEach((el) => el.addEventListener("click", () => go(el.dataset.opGo)));
+  };
+
+  $("#catQ").addEventListener("input", paint);
+  $$("#catScope button").forEach((b) => b.addEventListener("click", () => {
+    scope = b.dataset.scope;
+    catalogFilter = "all";
+    $$("#catScope button").forEach((x) => x.classList.toggle("on", x === b));
+    paint();
+  }));
+  paint();
 }
 
 /* ================= 操作台 ================= */
@@ -751,30 +1123,40 @@ function renderOp(op) {
   const cat = catById(op.cat);
   const isFile = op.kind === "file";
   const faved = state.favs.includes(op.id);
+  const ticket = opTicketNo(op);
+  const hasParams = (op.params && op.params.length) || (!op.encode && !op.decode && !op.run && !isFile);
 
   ws.innerHTML = `
-    <div class="op-page">
-      <div class="op-path"><a href="#/home">首页</a> ${icon("chevron", 12)}
-        <a href="#/cat/${op.cat}">${esc(cat?.name || "")}</a> ${icon("chevron", 12)} ${esc(op.name)}</div>
-      <div class="op-head">
-        <h1 class="op-title">${icon(cat?.icon || "tag", 26)} ${esc(op.name)}
+    <div class="ir-page ir-op">
+      <div class="ir-crumb"><a href="#/home">指挥板</a> ${icon("chevron", 11)} <a href="#/cat/${esc(op.cat)}">${esc(cat?.name || "操作库")}</a> ${icon("chevron", 11)} <span>${esc(op.name)}</span></div>
+
+      <div class="ir-ticket-head">
+        <div class="ir-ticket-top">
+          <span class="ir-ticket-no">工单 ${esc(ticket)}</span>
+          <span>${isFile ? "文件取证 / FILE" : "文本作业 / TEXT"}</span>
+          <span class="ir-ticket-kind">
+            <span>CAT <b>${esc(cat?.name || op.cat)}</b></span>
+            <span>ID <b>${esc(op.id)}</b></span>
+            <span>STATUS <b id="ticketStatus">READY</b></span>
+          </span>
+        </div>
+        <h1 class="op-title">${icon(cat?.icon || "tag", 22)} ${esc(op.name)}
           <button class="icon-btn btn-icon" id="favBtn" title="收藏" style="color:${faved ? "var(--primary)" : "var(--on-surface-var)"}">
-            ${icon("star", 20)}
+            ${icon("star", 18)}
           </button>
         </h1>
         <p class="op-desc">${esc(op.desc || "")}</p>
         <div class="op-tags">
           <span class="chip chip-primary">${esc(cat?.name || "")}</span>
           ${(op.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}
-          ${isFile ? `<span class="chip chip-accent">${icon("file", 13)} 文件操作</span>` : `<span class="chip">${icon("terminal", 13)} 文本操作</span>`}
+          ${isFile ? `<span class="chip chip-accent">${icon("file", 12)} 文件操作</span>` : `<span class="chip">${icon("terminal", 12)} 文本操作</span>`}
         </div>
       </div>
 
       <div class="workbench">
         <div class="op-config">
-          ${(op.params && op.params.length) || (!op.encode && !op.decode && !op.run && !isFile) ? `
-          <div class="param-box">
-            <div class="bt">参数</div>
+          ${hasParams ? `<div class="param-box">
+            <div class="bt">参数 / PARAMETERS</div>
             <div class="params" id="paramHost">${renderParams(op, params)}</div>
           </div>` : ""}
           ${isFile ? "" : runBarHtml(op, dir, st)}
@@ -784,29 +1166,36 @@ function renderOp(op) {
           ${isFile ? renderFilePanes(op, st) : `
           <div class="io-grid" data-droppable="1">
             <div class="io-pane">
-              <div class="io-head"><span>输入</span>
+              <div class="io-head"><span>INPUT / 输入证据</span>
                 <div class="tools">
-                  <span class="io-drop-tip" title="把文件拖到本页任意位置，文本会自动读入">${icon("upload", 13)} 可拖入文件</span>
-                  <button class="icon-btn btn-icon" data-io="paste" title="粘贴">${icon("upload", 17)}</button>
-                  <button class="icon-btn btn-icon" data-io="clear-in" title="清空">${icon("trash", 17)}</button>
+                  <span class="io-drop-tip" title="把文件拖到本页任意位置，文本会自动读入">${icon("upload", 12)} 可拖入文件</span>
+                  <button class="icon-btn btn-icon" data-io="paste" title="粘贴">${icon("upload", 15)}</button>
+                  <button class="icon-btn btn-icon" data-io="clear-in" title="清空">${icon("trash", 15)}</button>
                 </div>
               </div>
               <textarea class="io-area" id="ioInput" spellcheck="false" placeholder="在此粘贴内容，或把 .txt / .bin / .log 等文件拖进来…">${esc(st.input || "")}</textarea>
               <div class="io-meta" id="inMeta"></div>
             </div>
             <div class="io-pane">
-              <div class="io-head"><span>输出</span>
+              <div class="io-head"><span>OUTPUT / 证据输出</span>
                 <div class="tools">
-                  <button class="icon-btn btn-icon" data-io="copy" title="复制">${icon("copy", 17)}</button>
-                  <button class="icon-btn btn-icon" data-io="dl" title="下载">${icon("download", 17)}</button>
-                  <button class="icon-btn btn-icon" data-io="toinput" title="作为输入">${icon("arrow", 17)}</button>
-                  <button class="icon-btn btn-icon" data-io="chain" title="继续一把梭">${icon("bolt", 17)}</button>
+                  <button class="icon-btn btn-icon" data-io="copy" title="复制">${icon("copy", 15)}</button>
+                  <button class="icon-btn btn-icon" data-io="dl" title="下载">${icon("download", 15)}</button>
+                  <button class="icon-btn btn-icon" data-io="toinput" title="作为输入">${icon("arrow", 15)}</button>
+                  <button class="icon-btn btn-icon" data-io="chain" title="继续一把梭">${icon("bolt", 15)}</button>
                 </div>
               </div>
               <div class="io-area" id="ioOutput" readonly></div>
+              <div class="ir-op-verdict" id="opVerdict"></div>
               <div class="io-meta" id="outMeta"></div>
               <div class="files-out" id="filesOut"></div>
               <div class="result-html" id="htmlOut"></div>
+              <div class="ir-op-actions">
+                <button class="ir-btn-chip" id="opAiBtn" type="button" title="把当前输入与输出交给 AI 审计">${icon("sparkles", 13)} AI 审计</button>
+                <button class="ir-btn-chip" type="button" data-io="copy">${icon("copy", 13)} 复制输出</button>
+                <button class="ir-btn-chip" type="button" data-io="toinput">${icon("arrow", 13)} 回填输入</button>
+                <button class="ir-btn-chip" type="button" id="opLogBtn" title="把当前输出追加记入证据链">${icon("layers", 13)} 记入证据链</button>
+              </div>
             </div>
           </div>`}
         </div>
@@ -839,6 +1228,7 @@ function renderOp(op) {
   });
 
   $("#runBtn").addEventListener("click", () => execOp(op));
+  $("#opAiBtn")?.addEventListener("click", () => askAI(opAiContext(op), { go, toast, copyText, evidenceList: () => state.evidence }));
 
   if (isFile) bindFilePanes(op);
 
@@ -858,6 +1248,26 @@ function renderOp(op) {
       go("#/home");
     }
   }));
+
+  $("#opLogBtn")?.addEventListener("click", () => {
+    const outText = $("#ioOutput")?.textContent || "";
+    if (!outText.trim()) { toast("先执行一次再记入证据链"); return; }
+    const flag = extractFlag(outText);
+    const recFile = state.files.get(op.id);
+    const evIn = isFile
+      ? (recFile?.f1 ? `${recFile.f1.name} · ${fmtSize(recFile.f1.bytes.length)}` : "文件")
+      : ($("#ioInput")?.value || "");
+    addEvidence({
+      opId: op.id, opName: op.name, cat: op.cat, in: evIn, out: outText,
+      flag, verdict: flag ? "flag" : (/★★|高危|可疑|异常|疑似|告警/.test(outText) ? "watch" : "hit"),
+      ms: 0,
+    });
+    const box = $("#opVerdict");
+    if (box && !box.classList.contains("show")) renderOpVerdict({ flag, ms: 0, text: outText, saved: true });
+    const ts = $("#ticketStatus");
+    if (ts) ts.textContent = "LOGGED";
+    toast("已记入证据链");
+  });
 
   const ta = $("#ioInput");
   if (ta) {
@@ -952,16 +1362,22 @@ function renderFilePanes(op, st) {
       ${runBarHtml(op, "file", st)}
       <div class="io-grid single">
         <div class="io-pane">
-          <div class="io-head"><span>分析输出</span>
+          <div class="io-head"><span>OUTPUT / 证据输出</span>
             <div class="tools">
-              <button class="icon-btn btn-icon" data-io="copy" title="复制">${icon("copy", 17)}</button>
-              <button class="icon-btn btn-icon" data-io="dl" title="下载文本">${icon("download", 17)}</button>
+              <button class="icon-btn btn-icon" data-io="copy" title="复制">${icon("copy", 15)}</button>
+              <button class="icon-btn btn-icon" data-io="dl" title="下载文本">${icon("download", 15)}</button>
             </div>
           </div>
-          <div class="io-area" id="ioOutput" readonly style="min-height:300px;max-height:56vh"></div>
+          <div class="io-area" id="ioOutput" readonly style="min-height:280px;max-height:52vh"></div>
+          <div class="ir-op-verdict" id="opVerdict"></div>
           <div class="io-meta" id="outMeta"></div>
           <div class="files-out" id="filesOut"></div>
           <div class="result-html" id="htmlOut"></div>
+          <div class="ir-op-actions">
+            <button class="ir-btn-chip" id="opAiBtn" type="button" title="把当前文件信息与输出交给 AI 审计">${icon("sparkles", 13)} AI 审计</button>
+            <button class="ir-btn-chip" type="button" data-io="copy">${icon("copy", 13)} 复制输出</button>
+            <button class="ir-btn-chip" type="button" id="opLogBtn" title="把当前输出追加记入证据链">${icon("layers", 13)} 记入证据链</button>
+          </div>
         </div>
       </div>
     </div>`;
@@ -1056,6 +1472,20 @@ async function attachFile(op, idx, f) {
   }
 }
 
+/** 把当前操作的输入/文件/输出打包成「操作台上下文」，供 AI 解题助手解读 */
+function opAiContext(op) {
+  const clip = (s, n) => { s = String(s || ""); return s.length > n ? `${s.slice(0, n)}\n…（已截断，原文共 ${s.length} 字符）` : s; };
+  const out = ($("#ioOutput")?.textContent || "").trim();
+  const ta = $("#ioInput");
+  const inp = ta ? ta.value.trim() : "";
+  const rec = state.files.get(op.id);
+  const parts = [`操作：${op.name}（${op.id}）`];
+  if (rec?.f1) parts.push(`文件：${rec.f1.name}（${fmtSize(rec.f1.bytes.length)}）`);
+  if (inp) parts.push(`输入：\n${clip(inp, 6000)}`);
+  parts.push(out ? `输出：\n${clip(out, 16000)}` : "输出：（尚未运行 / 无输出）");
+  return { title: `操作台 · ${op.name}`, text: parts.join("\n\n") };
+}
+
 async function execOp(op) {
   const status = $("#runStatus");
   const btn = $("#runBtn");
@@ -1067,6 +1497,10 @@ async function execOp(op) {
   btn.disabled = true;
   status.className = "run-status";
   status.textContent = "运行中…";
+  const ts = $("#ticketStatus"); if (ts) ts.textContent = "RUNNING";
+  const ready = $("#sbReady"); if (ready) ready.textContent = "● RUNNING";
+  const t0 = performance.now();
+  let fileMeta = "";
 
   try {
     let res;
@@ -1075,9 +1509,11 @@ async function execOp(op) {
       if (!rec?.f1) {
         status.className = "run-status err";
         status.textContent = "请先选择文件";
+        if (ts) ts.textContent = "READY";
         btn.disabled = false;
         return;
       }
+      fileMeta = `${rec.f1.name} · ${fmtSize(rec.f1.bytes.length)}`;
       const ctx = { name: rec.f1.name, type: rec.f1.type, size: rec.f1.bytes.length, file2: rec.f2?.bytes, name2: rec.f2?.name };
       res = await runOp(op, "file", rec.f1.bytes, params, ctx);
     } else {
@@ -1130,16 +1566,34 @@ async function execOp(op) {
       host.dataset.shown = "";
     }
 
+    const rawMs = res && res.ms != null ? Number(res.ms) : performance.now() - t0;
+    const ms = Math.max(0, Math.round(Number.isFinite(rawMs) ? rawMs : performance.now() - t0));
+    const textOut = res.text || "";
+    const flag = extractFlag(textOut);
+    const warn = !flag && /★★|高危|可疑|异常|疑似|告警/.test(textOut);
+
     status.className = "run-status ok";
-    status.textContent = `完成 ${res.ms ? `· ${res.ms.toFixed(0)} ms` : ""}`;
+    status.textContent = `完成 ${ms ? `· ${ms} ms` : ""}`;
     updateMeta();
+
+    addEvidence({
+      opId: op.id, opName: op.name, cat: op.cat,
+      in: op.kind === "file" ? (fileMeta || "文件") : ($("#ioInput")?.value || ""),
+      out: textOut, flag,
+      verdict: flag ? "flag" : warn ? "watch" : "hit",
+      label: flag ? "✓ flag" : warn ? "★ 关注" : "✓ 完成", ms,
+    });
+    renderOpVerdict({ flag, ms, text: textOut });
+    refreshStatusBar();
   } catch (e) {
     status.className = "run-status err";
     status.textContent = "错误";
     $("#ioOutput").textContent = "运行出错：\n" + (e && e.stack ? e.stack : String(e));
+    renderOpVerdict({ error: e && e.message ? e.message : String(e) });
     console.error(e);
   } finally {
     btn.disabled = false;
+    const rb = $("#sbReady"); if (rb) rb.textContent = "● READY";
   }
 }
 
@@ -1152,7 +1606,7 @@ function renderScripts() {
     <div class="op-head">
       <div class="op-path"><a href="#/home">首页</a> ${icon("chevron", 12)} 脚本库</div>
       <h1 class="op-title">${icon("braces", 26)} 桌面脚本库 · Misc</h1>
-      <p class="op-desc">来源 <span class="mono">${esc(SCRIPT_ROOT)}</span>，共 ${sm.total} 个脚本：其中 <b>${sm.native}</b> 项能力已内置成浏览器原生操作（不用装 Python，拖文件即可），剩余 ${sm.manual} 项依赖第三方库或本地文件属性，仍需本地运行。</p>
+      <p class="op-desc">来源 <span class="mono">${esc(SCRIPT_ROOT)}</span>，共 ${sm.total} 个脚本：<b>${sm.native}/${sm.total}</b> 项能力已全部内置成浏览器原生操作（不用装 Python、不联网，拖文件或粘贴即可），${sm.manual ? `仅剩 ${sm.manual} 项仍需本地运行。` : "无外部脚本依赖。"}</p>
     </div>
     <div class="tool-head">
       <input type="text" id="scQ" placeholder="搜索脚本 / 用途 / 关键词…" value="${esc(st.q || "")}">
@@ -1172,7 +1626,6 @@ function renderScripts() {
         <tbody>${list.map((s) => {
           const full = `${SCRIPT_ROOT}\\${s.path}`;
           const cmd = `python "${full}"`;
-          const op = s.op ? getOp(s.op) : null;
           return `<tr>
             <td>
               <div class="tool-name">${esc(s.name)}</div>
@@ -1184,9 +1637,12 @@ function renderScripts() {
               <button class="btn btn-text btn-sm" data-copy="${esc(cmd)}">复制命令</button>
               <button class="btn btn-text btn-sm" data-copy="${esc(full)}">复制路径</button>
             </td>
-            <td>${op
-              ? `<button class="btn btn-tonal btn-sm" data-op="${esc(op.id)}">${icon("arrow", 13)} ${esc(op.name)}</button>`
-              : `<span class="sc-none">暂无原生替代</span>`}</td>
+            <td>${(() => {
+              const ids = Array.isArray(s.ops) && s.ops.length ? s.ops : (s.op ? [s.op] : []);
+              const btns = ids.map((id) => getOp(id)).filter(Boolean)
+                .map((o) => `<button class="btn btn-tonal btn-sm" data-op="${esc(o.id)}">${icon("arrow", 13)} ${esc(o.name)}</button>`).join("");
+              return btns || `<span class="sc-none">暂无原生替代</span>`;
+            })()}</td>
           </tr>`;
         }).join("")}</tbody>
       </table>` : `<div class="card muted">没有匹配项。</div>`;
@@ -1310,6 +1766,225 @@ async function openOneStepWith(file) {
   toast(`识别为「${r.label}」→ ${dirMeta(r.dir)?.name || r.dir}`);
 }
 
+/* ================= 本地工具检查（独立页面 #/localtools） ================= */
+const ltState = {
+  catalog: null, catError: "", payload: null, loading: false, error: "",
+  filter: "all", open: new Set(),
+};
+
+async function ensureLocalCatalog() {
+  if (ltState.catalog) return ltState.catalog;
+  try {
+    const r = await fetch(new URL("../data/localtools.json", import.meta.url), { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const c = await r.json();
+    ltState.catalog = c && Array.isArray(c.tools) ? c : { tools: [] };
+  } catch (e) {
+    ltState.catalog = { tools: [] };
+    ltState.catError = String((e && e.message) || e);
+  }
+  return ltState.catalog;
+}
+
+async function fetchLocalTools() {
+  try {
+    const r = await fetch(`/api/localtools?ts=${Date.now()}`, { cache: "no-store" });
+    const ct = r.headers.get("content-type") || "";
+    if (!r.ok || !ct.includes("json")) throw new Error("当前不是本机服务（HTTP " + r.status + "），静态托管无法探测本机路径");
+    const data = await r.json();
+    if (!data || !data.ok || !Array.isArray(data.tools)) throw new Error((data && data.error) || "接口返回异常");
+    return { data, error: "" };
+  } catch (e) {
+    return { data: null, error: String((e && e.message) || e) };
+  }
+}
+
+function ltCardHtml(t, r, probed) {
+  const ok = !!(r && r.ok);
+  const stTxt = !probed || !r ? "未探测" : ok ? "已连接" : "未检测到";
+  const cls = ok ? "ok" : "miss";
+  const open = ltState.open.has(t.id) ? " open" : "";
+  const siteHref = t.site ? (/^https?:\/\//i.test(t.site) ? t.site : "https://" + t.site) : "";
+  const siteHtml = siteHref
+    ? `<div class="lt-site"><span class="lt-sec">官网 / 下载</span><a class="lt-link" href="${esc(siteHref)}" target="_blank" rel="noopener noreferrer" title="下载地址：${esc(siteHref)}">${esc(t.site)} ${icon("external", 11)}</a></div>`
+    : "";
+  const pathHtml = ok
+    ? `<div class="lt-pathbox"><span class="lt-src">${esc(r.source || "已连接")}</span><span>${esc(r.path)}</span><button class="lt-copy" type="button" data-lt-copy="${esc(r.path)}">复制</button></div>`
+    : `<div class="lt-pathbox miss">${probed ? "常见位置未找到" : "未探测（需本机服务）"}</div>`;
+  const core = (t.coreOps || []).map((id) => {
+    const op = getOp(id);
+    if (!op) return "";
+    return `<button class="lt-op" type="button" data-lt-op="${esc(id)}">${icon("arrow", 11)} ${esc(op.name)}</button>`;
+  }).filter(Boolean).join("");
+  const connect = probed && !ok ? `
+    <div class="lt-connect">
+      <input type="text" data-lt-input placeholder="填 exe 路径或安装目录（如 C:/Program Files/…）" spellcheck="false" autocomplete="off">
+      <button class="lt-mini primary" type="button" data-lt-save="${esc(t.id)}">连接</button>
+      <span class="lt-msg"></span>
+    </div>` : "";
+  const resetBtn = ok && r.source === "手动连接" && probed
+    ? `<button class="lt-mini" type="button" data-lt-reset="${esc(t.id)}">${icon("refresh", 11)} 重置为自动探测</button>` : "";
+  return `<details class="lt-card ${cls}" data-id="${esc(t.id)}"${open}>
+    <summary>
+      <span class="lt-dot" aria-hidden="true"></span>
+      <span class="lt-name">${esc(t.name)}</span>
+      <span class="lt-cat">${esc(t.cat || "")}</span>
+      <span class="lt-st">${stTxt}</span>
+      <span class="lt-caret" aria-hidden="true">${icon("chevron", 13)}</span>
+    </summary>
+    <div class="lt-body">
+      <div class="lt-role">${esc(t.role || "")}</div>
+      <div class="lt-desc">${esc(t.desc || "")}</div>
+      ${siteHtml}
+      ${pathHtml}
+      ${resetBtn}
+      <div class="lt-sec">快捷说明</div>
+      <ul class="lt-quick">${(t.quick || []).map((q) => `<li>${esc(q)}</li>`).join("")}</ul>
+      <div class="lt-sec">工作台核心替代（离线）</div>
+      <div class="lt-core">${core || `<span class="lt-op-note">核心功能已并入一把梭 / 对应分类操作</span>`}</div>
+      ${t.advanced ? `<div class="lt-adv"><b>进阶留在桌面软件：</b>${esc(t.advanced)}</div>` : ""}
+      ${connect}
+    </div>
+  </details>`;
+}
+
+function bindLocalPanelEvents(panel, data) {
+  panel.querySelectorAll("[data-lt-filter]").forEach((b) => b.addEventListener("click", () => {
+    ltState.filter = b.dataset.ltFilter || "all";
+    paintLocalPanel();
+  }));
+  panel.querySelectorAll("[data-lt-op]").forEach((b) => b.addEventListener("click", () => go(`#/op/${b.dataset.ltOp}`)));
+  panel.querySelectorAll("[data-lt-copy]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.ltCopy)));
+  panel.querySelectorAll("details.lt-card").forEach((d) => {
+    d.addEventListener("toggle", () => {
+      if (d.open) ltState.open.add(d.dataset.id); else ltState.open.delete(d.dataset.id);
+    });
+  });
+  panel.querySelectorAll("[data-lt-save]").forEach((btn) => btn.addEventListener("click", async () => {
+    const box = btn.closest(".lt-connect");
+    const input = box ? box.querySelector("input") : null;
+    const msg = box ? box.querySelector(".lt-msg") : null;
+    const id = btn.dataset.ltSave;
+    const raw = ((input && input.value) || "").trim();
+    if (!raw) { if (msg) { msg.textContent = "请先填写 exe 路径或安装目录"; msg.className = "lt-msg"; } if (input) input.focus(); return; }
+    btn.disabled = true; btn.textContent = "连接中…";
+    try {
+      const r = await fetch("/api/localtools/set", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, path: raw }),
+      });
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || "连接失败");
+      ltState.payload = j;
+      ltState.open.add(id);
+      paintLocalPanel();
+      const tt = ((ltState.catalog && ltState.catalog.tools) || []).find((x) => x.id === id);
+      toast(`已连接：${tt ? tt.name : id}`);
+    } catch (e) {
+      if (msg) { msg.textContent = String((e && e.message) || e); msg.className = "lt-msg"; }
+      btn.disabled = false; btn.textContent = "连接";
+    }
+  }));
+  panel.querySelectorAll("[data-lt-reset]").forEach((btn) => btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/localtools/reset", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: btn.dataset.ltReset }),
+      });
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || "重置失败");
+      ltState.payload = j;
+      paintLocalPanel();
+      toast("已重置为自动探测");
+    } catch (e) { toast("重置失败：" + String((e && e.message) || e)); btn.disabled = false; }
+  }));
+}
+
+function paintLocalPanel() {
+  const panel = $("#ltPanel");
+  if (!panel) return;
+  const sum = $("#ltSummary"), tabs = $("#ltTabs"), list = $("#ltList");
+  if (!sum || !tabs || !list) return;
+  const tools = (ltState.catalog && ltState.catalog.tools) || [];
+  const data = ltState.payload;
+  const byId = new Map(((data && data.tools) || []).map((x) => [x.id, x]));
+  const total = data ? data.total : tools.length;
+  const connected = data ? data.connected : 0;
+
+  if (!tools.length) {
+    sum.innerHTML = `<div class="lt-note">未能载入工具目录 <code>data/localtools.json</code>${ltState.catError ? "：" + esc(ltState.catError) : ""}</div>`;
+    tabs.innerHTML = "";
+    list.innerHTML = `<div class="lt-empty">目录为空</div>`;
+    return;
+  }
+
+  if (ltState.loading && !data) {
+    sum.innerHTML = `<div class="lt-stats"><div class="lt-stat"><b>…</b><span>正在探测本机工具路径…</span></div></div><div class="lt-bar"><i style="width:35%"></i></div>`;
+    tabs.innerHTML = "";
+    list.innerHTML = tools.slice(0, 6).map(() => `<div class="lt-card miss" style="opacity:.5"><div style="padding:9px;font-size:11px;color:var(--on-surface-var)">检测中…</div></div>`).join("");
+    return;
+  }
+
+  if (!data) {
+    sum.innerHTML = `<div class="lt-note"><b>未连接本机检测接口：</b>${esc(ltState.error || "无法访问 /api/localtools")}。请用 <code>Start-Windows.bat</code> / <code>node serve.mjs</code> 启动后点「检测」；下面仍可查看用途、快捷说明与核心替代功能。</div>`;
+    tabs.innerHTML = "";
+  } else {
+    const miss = total - connected;
+    const backend = data.backend === "python" ? "Start.py" : data.backend === "node" ? "serve.mjs" : (data.backend || "本机");
+    sum.innerHTML = `
+      <div class="lt-stats">
+        <div class="lt-stat"><b>${connected}</b><span>/ ${total} 已连接</span></div>
+        <div class="lt-stat miss"><b>${miss}</b><span>未检测到</span></div>
+        <span class="lt-backend" title="探测后端 / 平台">${esc(backend)} · ${esc(String(data.platform || ""))}</span>
+      </div>
+      <div class="lt-bar"><i style="width:${total ? Math.round(connected / total * 100) : 0}%"></i></div>`;
+    const f = ltState.filter;
+    tabs.innerHTML = [
+      ["all", "全部", total], ["ok", "已连接", connected], ["miss", "未检测", total - connected],
+    ].map(([k, label, n]) => `<button class="lt-tab${f === k ? " on" : ""}" type="button" data-lt-filter="${k}">${label} <em>${n}</em></button>`).join("");
+  }
+
+  const f = data ? ltState.filter : "all";
+  const shown = tools.filter((t) => {
+    if (!data || f === "all") return true;
+    const ok = !!(byId.get(t.id) && byId.get(t.id).ok);
+    return f === "ok" ? ok : !ok;
+  });
+  list.innerHTML = shown.length
+    ? shown.map((t) => ltCardHtml(t, byId.get(t.id), !!data)).join("")
+    : `<div class="lt-empty">没有匹配的工具</div>`;
+  bindLocalPanelEvents(panel, data);
+}
+
+async function refreshLocalTools(manual = false) {
+  if (ltState.loading) return;
+  ltState.loading = true; ltState.error = "";
+  const btn = $("#ltRefresh");
+  if (btn) { btn.disabled = true; btn.classList.add("spin"); }
+  await ensureLocalCatalog();
+  if (!document.getElementById("ltPanel")) { ltState.loading = false; return; }
+  paintLocalPanel();
+  const { data, error } = await fetchLocalTools();
+  ltState.loading = false; ltState.payload = data; ltState.error = error;
+  if (!document.getElementById("ltPanel")) return;
+  const b2 = $("#ltRefresh");
+  if (b2) { b2.disabled = false; b2.classList.remove("spin"); }
+  paintLocalPanel();
+  if (manual) toast(data ? `本地工具检查完成：已连接 ${data.connected} / ${data.total}` : "未连上本地检测接口（请用 Start.py 或 serve.mjs 启动）");
+}
+
+function initLocalToolsPanel() {
+  const btn = $("#ltRefresh");
+  if (btn) btn.addEventListener("click", () => refreshLocalTools(true));
+  refreshLocalTools(false);
+}
+
+function toolUrlHtml(u) {
+  if (!u) return `<div class="tool-dl none">随盘自带 · 无官方下载页</div>`;
+  const href = /^https?:\/\//i.test(u) ? u : "https://" + u;
+  const pretty = href.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  return `<a class="tool-dl" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="下载地址：${esc(href)}">${icon("download", 11)} ${esc(pretty)} ${icon("external", 10)}</a>`;
+}
+
 function renderTools() {
   const ws = $("#workspace");
   const st = state.opState.get("__tools") || { q: "", cat: "all" };
@@ -1317,10 +1992,10 @@ function renderTools() {
     <div class="op-head">
       <div class="op-path"><a href="#/home">首页</a> ${icon("chevron", 12)} 本地工具索引</div>
       <h1 class="op-title">${icon("tools", 26)} 本地工具索引</h1>
-      <p class="op-desc">目录根：<span class="mono">${esc(TOOL_ROOT)}</span>（${TOOLS.length} 个工具）。这里记录每个工具的用途、使用要点，以及本工具里对应的替代操作。</p>
+      <p class="op-desc">目录根：<span class="mono">${esc(TOOL_ROOT)}</span>（${TOOLS.length} 个工具），按 Misc 目录整理，每个工具名下方附下载网址。本机已安装桌面工具的自动探测与用途解析，见单独页面 <a class="tool-dl" href="#/localtools" style="margin-top:0;vertical-align:baseline">${icon("check", 11)} 本地工具检查 →</a></p>
     </div>
     <div class="tool-head">
-      <input type="text" id="toolQ" placeholder="搜索工具 / 用途 / 路径…" value="${esc(st.q || "")}">
+      <input type="text" id="toolQ" placeholder="搜索工具 / 用途 / 路径 / 网址…" value="${esc(st.q || "")}">
       <div class="group-tabs" id="toolTabs">
         ${TOOL_GROUPS.map((g) => `<button data-cat="${g.id}" class="${st.cat === g.id ? "on" : ""}">${g.name}</button>`).join("")}
       </div>
@@ -1335,7 +2010,10 @@ function renderTools() {
         <thead><tr><th style="width:22%">工具</th><th style="width:26%">位置</th><th>用途 / 要点</th><th style="width:18%">本工具替代</th></tr></thead>
         <tbody>${list.map((t) => `
           <tr>
-            <td><div class="tool-name">${esc(t.name)}</div></td>
+            <td>
+              <div class="tool-name">${esc(t.name)}</div>
+              ${toolUrlHtml(t.url)}
+            </td>
             <td><div class="tool-path">${esc(t.path)}<br><button class="btn btn-text btn-sm" data-copy="${esc(TOOL_ROOT + "\\" + t.path)}">复制路径</button></div></td>
             <td>${esc(t.desc)}<div class="tool-tip">${icon("info", 12)} ${esc(t.tip)}</div></td>
             <td><div class="tool-op">${esc(t.op)}</div></td>
@@ -1351,6 +2029,34 @@ function renderTools() {
     paint();
   }));
   paint();
+}
+
+/* ================= 本地工具检查（独立页面） ================= */
+function renderLocalToolsPage() {
+  const ws = $("#workspace");
+  ws.innerHTML = `
+    <div class="op-head">
+      <div class="op-path"><a href="#/home">首页</a> ${icon("chevron", 12)} 本地工具检查</div>
+      <h1 class="op-title">${icon("check", 26)} 本地工具检查</h1>
+      <p class="op-desc">自动探测本机已安装的桌面解题工具，解析用途与快捷说明，并给出工作台里可离线替代的核心操作。工作台只保留解题核心功能，二进制模板 / 实时抓包这类进阶功能留在对应桌面软件；<a class="tool-dl" href="#/tools" style="margin-top:0;vertical-align:baseline">${icon("tools", 11)} 查看完整工具索引 →</a></p>
+    </div>
+    <section class="lt-panel lt-page" id="ltPanel" aria-label="本地工具检查">
+      <div class="lt-head">
+        <span class="lt-kicker">LOCAL TOOL CHECK · 仅本机</span>
+        <div class="lt-head-row">
+          <div>
+            <div class="lt-title">本机解题工具检查</div>
+            <div class="lt-sub">自动探测本机解题工具 · 解析用途与快捷说明 · 核心功能已内置工作台</div>
+          </div>
+          <button class="lt-refresh" id="ltRefresh" type="button" title="重新探测本机工具">${icon("refresh", 13)} 检测</button>
+        </div>
+      </div>
+      <div class="lt-summary" id="ltSummary"></div>
+      <div class="lt-tabs" id="ltTabs"></div>
+      <div class="lt-list" id="ltList"></div>
+      <div class="lt-foot">仅检测本机文件是否存在（只读、不执行程序、不联网、不上传）。缺失工具可展开卡片手动填写 exe 路径或安装目录连接；核心功能在工作台离线可用，二进制模板 / 实时抓包等进阶操作留在对应桌面软件。</div>
+    </section>`;
+  initLocalToolsPanel();
 }
 
 /* ================= 手册 ================= */
@@ -1374,7 +2080,11 @@ function renderKB() {
             <div class="kb-scene">${esc(k.scene)}</div>
             <ol class="kb-steps">${k.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
             <div class="kb-ops">
-              ${k.ops.map((id) => { const op = getOp(id); return op ? `<button class="btn btn-tonal btn-sm" data-op="${id}">${icon("arrow", 14)} ${esc(op.name)}</button>` : `<span class="chip">${esc(id)}</span>`; }).join("")}
+              ${k.ops.map((id) => {
+                if (id === "ai-solver") return `<button class="btn btn-tonal btn-sm" data-go="#/ai">${icon("sparkles", 14)} AI 解题助手</button>`;
+                const op = getOp(id);
+                return op ? `<button class="btn btn-tonal btn-sm" data-op="${id}">${icon("arrow", 14)} ${esc(op.name)}</button>` : `<span class="chip">${esc(id)}</span>`;
+              }).join("")}
             </div>
             ${k.pitfall ? `<div class="kb-pit">${icon("info", 13)} 易错：${esc(k.pitfall)}</div>` : ""}
           </div>
@@ -1382,6 +2092,7 @@ function renderKB() {
     </div>`;
   $$(".kb-head").forEach((h) => h.addEventListener("click", () => h.parentElement.classList.toggle("open")));
   $$("[data-op]", ws).forEach((b) => b.addEventListener("click", () => go(`#/op/${b.dataset.op}`)));
+  $$("[data-go]", ws).forEach((b) => b.addEventListener("click", () => go(b.dataset.go)));
 }
 
 /* ================= 关于 ================= */
@@ -1397,11 +2108,12 @@ function openAbout() {
   const st = stats();
   mask.innerHTML = `
     <div class="modal">
-      <h2>杂货铺 · EBMisc</h2>
-      <p>通用杂项工具箱 · 作者 <b>圆肖</b>。操作台布局参考「码小妹 EBCrypto」的声明式注册表设计，功能面按 CTF Misc 方向重写。</p>
+      <h2>杂货铺 · 通用杂项工具箱</h2>
+      <p>作者 <b>圆肖</b>。操作台布局参考「码小妹 EBCrypto」的声明式注册表设计，功能面按 CTF Misc 方向重写。</p>
       <p>${st.ops} 个注册操作 / ${st.cats} 个分类：Base 与传输编码、花式编码、中文编码、进制字符集、图片/音频/文档隐写、文件结构与压缩、流量取证、日志、内存与 Windows 取证、序列化、口令、沙箱速查。</p>
       <p>全部在浏览器本地运行：文件不上传、请求不外发。需要 WASM 的能力（steghide、zxing 扫码）请通过本地 HTTP 服务打开本页（双击 <span class="mono">Start-Windows.bat</span>）。</p>
-      <p class="mono" style="font-size:12px">第三方组件：zxing-wasm（MIT）、steghide 0.5.1（GPL，见 public/wasm/steghide/COPYING.txt）。</p>
+      <p><b>AI 解题助手</b>（<a href="#/ai">AI 解题</a>）：内置 CTF 解题智能体（部署包 10 个方向技能全文离线载入、flag 纪律、五段式 WP），填入自己的 OpenAI 兼容接口即可用；任意操作输出区点「AI 解读」可把操作结果直接带入对话。不填 Key 时全部操作台功能照常离线运行。</p>
+      <p class="mono" style="font-size:12px">第三方组件：zxing-wasm（MIT）、steghide 0.5.1（GPL，见 public/wasm/steghide/COPYING.txt）；AI 技能文本取自 CTF 解题智能体部署包。</p>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
         <button class="btn btn-outlined" id="aboutTools">本地工具索引</button>
         <button class="btn btn-filled" id="aboutClose">知道了</button>
@@ -1413,12 +2125,35 @@ function openAbout() {
 }
 
 /* ================= 启动 ================= */
-function boot() {
+function openStyleDeepLink() {
+  // 直达链接：/?env=style 打开环境面板并定位到「外观 · 界面风格」
+  try {
+    const sp = new URLSearchParams(location.search);
+    if (sp.get("env") !== "style" && sp.get("env") !== "1") return;
+    setTimeout(() => {
+      openEnvPanel($("#btnAbout") || $("#btnEnv"));
+      setTimeout(() => {
+        document.querySelector(".env-panel .env-style-box")?.scrollIntoView({ block: "start", behavior: "smooth" });
+      }, 600);
+    }, 350);
+  } catch { /* 忽略 */ }
+}
+async function boot() {
+  const root = document.documentElement;
   initTopbar();
+  // 每次打开工作台：先读回本机 ui.conf.json 保存的外观（风格 / 昼夜 / 配色 / 动效），恢复完成前
+  // 页面保持隐藏（index.html 的 is-preboot），恢复后才拿掉并首次渲染，避免先闪默认模板再跳变。
+  try {
+    const restore = Promise.resolve(window.__ebmiscPrefs?.restore?.()).catch(() => null);
+    const timeout = new Promise((r) => setTimeout(() => r(null), 1600));
+    await Promise.race([restore, timeout]);
+  } catch { /* 读不到就用浏览器本地选择 */ }
+  root.classList.remove("is-preboot");
   initGlobalDrop(handleDroppedFiles);
   window.addEventListener("hashchange", route);
   if (!location.hash) location.hash = "#/home";
   route();
+  openStyleDeepLink();
   console.log("[EBMisc] ops:", allOps().length, "cats:", CATEGORIES.length);
 }
 

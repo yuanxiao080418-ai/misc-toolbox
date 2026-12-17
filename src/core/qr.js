@@ -7,7 +7,7 @@ import { register } from "./registry.js";
 
 let zxingReady = null;
 
-async function getZxing() {
+export async function getZxing() {
   if (zxingReady) return zxingReady;
   zxingReady = (async () => {
     const base = new URL("public/wasm/zxing/reader/", document.baseURI).href;

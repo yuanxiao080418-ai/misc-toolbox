@@ -1,0 +1,473 @@
+{
+  "version": 1,
+  "toolRoot": "D:/网络安全杂项学习/Misc",
+  "note": "本地基础工具目录（右侧「本地工具检查」数据源）：serve.mjs / Start.py 读同一份做路径探测；核心功能映射到工作台 opId，进阶功能留在桌面软件。",
+  "tools": [
+    {
+      "id": "010editor",
+      "name": "010 Editor",
+      "cat": "十六进制",
+      "role": "十六进制编辑器 · 二进制模板",
+      "desc": "查看与修改任意文件字节，内置二进制模板可把 PNG / ZIP / PE / JPEG 等结构直接展开成字段树；CTF 常用于改文件头、宽高、CRC、伪加密标志位。",
+      "quick": [
+        "Ctrl+O 打开文件，Ctrl+G（Jump to Offset）按十进制 / 十六进制跳转偏移",
+        "Templates → Run Template 套用 PNG / ZIP / PE 模板直接看字段与校验",
+        "改动后 Ctrl+S 保存；Tools → Checksum 核对 CRC / 校验和",
+        "Tools → Compare 对比两份文件的字节差异（对照修复前后）"
+      ],
+      "coreOps": [
+        "hex-patch",
+        "hexview",
+        "file-identify"
+      ],
+      "advanced": "二进制模板库、脚本引擎、批量结构化修改留在 010 Editor。",
+      "site": "sweetscape.com/010editor",
+      "bins": [
+        "010Editor.exe"
+      ],
+      "paths": [
+        "%ProgramFiles%/010 Editor/010Editor.exe",
+        "%ProgramFiles%/SweetScape/010 Editor/010Editor.exe",
+        "%ProgramFiles(x86)%/010 Editor/010Editor.exe",
+        "%ProgramFiles(x86)%/SweetScape/010 Editor/010Editor.exe"
+      ],
+      "portable": []
+    },
+    {
+      "id": "wireshark",
+      "name": "Wireshark",
+      "cat": "流量分析",
+      "role": "协议分析 · 抓包与导出对象",
+      "desc": "流量分析标准工具：逐包协议解析、跟踪 TCP 流、导出 HTTP 对象、TLS 解密与统计分级；流量题的终极核对工具。",
+      "quick": [
+        "打开 pcap 后右键分组 → Follow → TCP / UDP Stream 看完整会话",
+        "文件 → 导出对象 → HTTP 直接导出传输的图片 / 压缩包",
+        "统计 → 协议分级 / 会话 / 端点 先看全局再定位",
+        "显示过滤器：http、dns、icmp、tcp.port==80、usbhid.data"
+      ],
+      "coreOps": [
+        "pcap-autopilot",
+        "pcap-intel",
+        "pcap-http",
+        "pcap-stream",
+        "pcap-objects",
+        "pcap-dns",
+        "pcap-tls"
+      ],
+      "advanced": "实时抓包、TLS Key Log 解密、完整协议解析器留在 Wireshark。",
+      "site": "wireshark.org",
+      "bins": [
+        "Wireshark.exe",
+        "tshark.exe"
+      ],
+      "paths": [
+        "%ProgramFiles%/Wireshark/Wireshark.exe",
+        "%ProgramFiles(x86)%/Wireshark/Wireshark.exe"
+      ],
+      "portable": [
+        "流量与取证/网络流量分析/Wireshark/Wireshark.exe",
+        "流量与取证/CTF-NetA-V2.11.15、/main/Wireshark/Wireshark.exe"
+      ]
+    },
+    {
+      "id": "stegsolve",
+      "name": "Stegsolve",
+      "cat": "隐写",
+      "role": "图像多通道 / 位平面分析",
+      "desc": "图像隐写分析的鼻祖工具：逐通道、逐位平面浏览，通道相减看色差，帧浏览器逐帧看 GIF / APNG。",
+      "quick": [
+        "File → Open 打开图片，左右箭头切换通道与位平面",
+        "Analyse → Image Combiner 做两图相减 / 相加（R-G、B-G 找色差）",
+        "GIF / APNG 用 Frame Browser 逐帧查看（文字常只在一帧）",
+        "Analyse → Data Extract 可顺手抽 LSB 与调色板数据"
+      ],
+      "coreOps": [
+        "stegsolve-channels",
+        "bit-plane",
+        "lsb-extract",
+        "image-diff",
+        "gif-frames"
+      ],
+      "advanced": "任意通道自由组合实时预览与 Frame Browser 留在 Stegsolve。",
+      "site": "github.com/Giotino/stegsolve",
+      "bins": [
+        "Stegsolve.bat"
+      ],
+      "paths": [],
+      "portable": [
+        "隐写与其他/Stegsolve/Stegsolve.bat",
+        "隐写与其他/Stegsolve/Stegsolve.jar"
+      ]
+    },
+    {
+      "id": "cyberchef",
+      "name": "CyberChef",
+      "cat": "编码",
+      "role": "编码 / 加密瑞士军刀",
+      "desc": "把各种编码、加密、压缩、解析操作拖成 Recipe 链式处理文本与文件；遇到不认识的编码时最方便试错。",
+      "quick": [
+        "输入放 Input，从左侧拖操作到 Recipe，从上到下依次执行",
+        "Magic 操作可自动猜编码并给出可读结果",
+        "From Hex / To Base64 / URL Decode / AES Decrypt 最常用",
+        "Save Recipe 保存配方，下次直接 Load 复用"
+      ],
+      "coreOps": [
+        "one-text",
+        "auto-solve",
+        "base64",
+        "base32",
+        "unicode-escape"
+      ],
+      "advanced": "数百种操作、复杂配方（RSA / AES / 解析器）与大文件烤面包机留在 CyberChef。",
+      "site": "gchq.github.io/CyberChef",
+      "bins": [],
+      "paths": [],
+      "portable": [
+        "流量与取证/CTF-NetA-V2.11.15、/main/CyberChef/CyberChef.html"
+      ]
+    },
+    {
+      "id": "audacity",
+      "name": "Audacity",
+      "cat": "音频",
+      "role": "音频频谱 / 波形分析",
+      "desc": "音频波形与频谱分析：频谱图能直接看到隐藏文字 / 图案，支持声道分离、反转、变速等复现操作。",
+      "quick": [
+        "打开 wav / mp3 后点轨道名 → 频谱图（Spectrogram）",
+        "频谱设置里调大窗口、切对数刻度，高频段常有字",
+        "Tracks → Split Stereo to Mono 分离左右声道分别看",
+        "Effect → Reverse / Change Speed 复现题目变体"
+      ],
+      "coreOps": [
+        "spectrogram",
+        "wav-info",
+        "audio-lsb",
+        "audio-morse",
+        "mp3-info"
+      ],
+      "advanced": "多轨编辑、降噪、效果器留在 Audacity。",
+      "site": "audacityteam.org",
+      "bins": [
+        "Audacity.exe"
+      ],
+      "paths": [
+        "%ProgramFiles%/Audacity/Audacity.exe",
+        "%ProgramFiles(x86)%/Audacity/Audacity.exe",
+        "%LOCALAPPDATA%/Programs/Audacity/Audacity.exe"
+      ],
+      "portable": []
+    },
+    {
+      "id": "7zip",
+      "name": "7-Zip",
+      "cat": "归档",
+      "role": "压缩包查看与解压",
+      "desc": "压缩包管理标准工具：查看真实加密方式与压缩算法、解压 RAR / 7z / AES 加密包，配合伪加密判断。",
+      "quick": [
+        "7z l -slt x.zip 查看 Method / Encrypted / CRC 等字段",
+        "7z x x.7z -o输出目录 -p口令 解压加密包",
+        "双击打开归档可直接看内部文件列表与属性",
+        "遇到提示密码错误先确认是否 ZIP 伪加密"
+      ],
+      "coreOps": [
+        "a7z-list",
+        "a7z-extract",
+        "a7z-brute",
+        "zip-structure",
+        "zip-auto-crack"
+      ],
+      "advanced": "固实 RAR 修复卷、超大归档、制作自解压包留在 7-Zip。",
+      "site": "7-zip.org",
+      "bins": [
+        "7z.exe",
+        "7za.exe"
+      ],
+      "paths": [
+        "%ProgramFiles%/7-Zip/7z.exe",
+        "%ProgramFiles(x86)%/7-Zip/7z.exe"
+      ],
+      "portable": [],
+      "bundled": [
+        "tools/7zip/7z.exe"
+      ]
+    },
+    {
+      "id": "exiftool",
+      "name": "exiftool",
+      "cat": "取证",
+      "role": "元数据读取 / EXIF 编辑",
+      "desc": "读取与编辑图片、文档的元数据：EXIF、GPS、注释、隐藏段与缩略图，是「图里除了像素还有什么」的核对工具。",
+      "quick": [
+        "exiftool -a -G1 -u x.jpg 按分组列出全部字段",
+        "exiftool -b -ThumbnailImage x.jpg > thumb.jpg 导出内嵌缩略图",
+        "exiftool -Artist=xxx x.jpg 修改字段（另存副本防覆盖）",
+        "批量：exiftool -r -csv 目录 > meta.csv"
+      ],
+      "coreOps": [
+        "jpeg-info",
+        "png-chunks",
+        "file-identify"
+      ],
+      "advanced": "批量写元数据、自定义标签与跨格式编辑留在 exiftool。",
+      "site": "exiftool.org",
+      "bins": [
+        "exiftool.exe",
+        "exiftool(-k).exe"
+      ],
+      "paths": [],
+      "portable": [
+        "隐写与其他/exiftool-13.41_64/exiftool(-k).exe"
+      ]
+    },
+    {
+      "id": "pngcheck",
+      "name": "pngcheck",
+      "cat": "隐写",
+      "role": "PNG 块级校验",
+      "desc": "PNG 块级校验工具：CRC 错误、块长度异常、IEND 之后的附加数据一眼看出，是 PNG 隐写题的前置检查。",
+      "quick": [
+        "pngcheck -v x.png 列出全部块并校验 CRC",
+        "pngcheck -p x.png 专门检查尾部附加数据",
+        "pngcheck -f x.png 损坏文件强制继续解析",
+        "pngcheck -c x.png 检查图像数据流是否完整"
+      ],
+      "coreOps": [
+        "png-chunks",
+        "png-ihdr-fix",
+        "png-strip",
+        "carve"
+      ],
+      "advanced": "数据流级深度校验留在 pngcheck。",
+      "site": "libpng.org/pub/png/apps/pngcheck.html",
+      "bins": [
+        "pngcheck.exe"
+      ],
+      "paths": [],
+      "portable": [
+        "隐写与其他/PNG检查pngcheck/pngcheck.exe"
+      ]
+    },
+    {
+      "id": "volatility3",
+      "name": "Volatility 3",
+      "cat": "取证",
+      "role": "内存镜像取证框架",
+      "desc": "内存取证框架：从内存镜像里查进程、命令行、打开文件、注册表与网络连接；CTF 内存题的主力。",
+      "quick": [
+        "vol -f mem.raw windows.info 先确认镜像与系统版本",
+        "windows.pslist → windows.cmdline → windows.filescan / dumpfiles",
+        "找 flag：windows.filescan | findstr flag，或 strings 快筛",
+        "Linux 镜像用 linux.pslist / linux.bash"
+      ],
+      "coreOps": [
+        "mem-image-identify",
+        "mem-strings-triage",
+        "evtx-strings"
+      ],
+      "advanced": "完整插件生态（进程树、DLL、注册表、转储）留在 Volatility 3。",
+      "site": "github.com/volatilityfoundation/volatility3",
+      "bins": [
+        "vol.exe",
+        "vol.py",
+        "volatility3"
+      ],
+      "paths": [],
+      "portable": []
+    },
+    {
+      "id": "ftkimager",
+      "name": "FTK Imager",
+      "cat": "取证",
+      "role": "磁盘 / 内存镜像浏览",
+      "desc": "取证镜像浏览与导出：挂载 E01 / dd / raw 镜像，浏览目录、导出文件与查看已删除文件。",
+      "quick": [
+        "File → Add Evidence Item 选择镜像文件挂载",
+        "挂载后浏览目录、右键导出目标文件",
+        "可看未分配空间与已删除文件（回收站线索）",
+        "File → Capture Memory 可抓内存镜像"
+      ],
+      "coreOps": [
+        "carve",
+        "file-identify",
+        "entropy-scan",
+        "evtx-strings"
+      ],
+      "advanced": "镜像挂载、磁盘级取证与 E01 证据链留在 FTK Imager。",
+      "site": "exterro.com/ftk-imager",
+      "bins": [
+        "FTK Imager.exe"
+      ],
+      "paths": [
+        "%ProgramFiles%/AccessData/FTK Imager/FTK Imager.exe",
+        "%ProgramFiles(x86)%/AccessData/FTK Imager/FTK Imager.exe"
+      ],
+      "portable": [
+        "流量与取证/网络流量分析/FTK_Imager 4.2.0/FTK Imager/FTK Imager.exe"
+      ]
+    },
+    {
+      "id": "qrresearch",
+      "name": "QR Research / CQR",
+      "cat": "二维码",
+      "role": "二维码识别与结构查看",
+      "desc": "二维码识别与结构解析：看版本、纠错等级、掩码，支持放大、二值化与定位角修复，适合损坏 / 拼图二维码题。",
+      "quick": [
+        "打开或拖入图片自动识别，结果区看版本与纠错等级",
+        "识别失败先放大、二值化，再补全三个定位角",
+        "拼图题可根据模块网格手工对齐 / 修块",
+        "扫码结果可复制为文本或继续当编码解"
+      ],
+      "coreOps": [
+        "barcode-decode",
+        "qr-structure",
+        "qr-batch"
+      ],
+      "advanced": "手工修补定位角、图形化批量识别留在 QR Research / CQR。",
+      "site": "onlinedown.net/soft/575593.htm",
+      "bins": [
+        "CQR.exe"
+      ],
+      "paths": [],
+      "portable": [
+        "隐写与其他/QR_Research1.1.2.2/CQR.exe"
+      ]
+    },
+    {
+      "id": "deepsound",
+      "name": "DeepSound",
+      "cat": "音频",
+      "role": "音频隐写提取",
+      "desc": "音频藏文件 / 提取工具（WAV / FLAC / MP3 载体，支持口令），音频隐写题常用它验证提取。",
+      "quick": [
+        "Open carrier file 打开载音频，Extract 提取（先试空口令）",
+        "先看频谱 / 波形有没有口令或提示信息",
+        "提取失败时换位深 / 声道组合（可用本工具先验）",
+        "输出选择目标目录，导出后继续做文件类型识别"
+      ],
+      "coreOps": [
+        "spectrogram",
+        "audio-lsb",
+        "audio-morse",
+        "audio-guide"
+      ],
+      "advanced": "DeepSound 私有隐写算法提取本身留在 DeepSound。",
+      "site": "github.com/herjoizm/DeepSound",
+      "bins": [
+        "DeepSound.exe"
+      ],
+      "paths": [],
+      "portable": [
+        "隐写与其他/DeepSound 2.0/DeepSound.exe"
+      ]
+    },
+    {
+      "id": "hxd",
+      "name": "HxD",
+      "cat": "十六进制",
+      "role": "轻量十六进制编辑器",
+      "desc": "轻量十六进制编辑器：快速打开大文件、改字节、算校验和，适合快速修补文件头。",
+      "quick": [
+        "Ctrl+O 打开，Ctrl+G 跳转偏移（十进制 / 十六进制）",
+        "直接键入改字节，Ctrl+S 保存（建议先另存副本）",
+        "Extras → Checksums 计算 CRC / 哈希",
+        "Extras → Compare 对比两个文件"
+      ],
+      "coreOps": [
+        "hex-patch",
+        "hexview",
+        "strings"
+      ],
+      "advanced": "磁盘编辑、内存编辑与结构模板留在 HxD。",
+      "site": "mh-nexus.de/en/hxd",
+      "bins": [
+        "HxD.exe"
+      ],
+      "paths": [
+        "%ProgramFiles%/HxD/HxD.exe",
+        "%ProgramFiles(x86)%/HxD/HxD.exe"
+      ],
+      "portable": [
+        "隐写与其他/HxD/HxD.exe"
+      ]
+    },
+    {
+      "id": "ctf-neta",
+      "name": "CTF-NetA",
+      "cat": "流量分析",
+      "role": "流量题一键分析",
+      "desc": "CTF 流量一键分析工具：自动提取 flag / 文件 / USB 键盘 / DNS 隧道等，流量题先跑一遍再回 Wireshark 定位。",
+      "quick": [
+        "拖入 pcap 自动输出分析报告与导出文件",
+        "先跑自动分析，再用 Wireshark 核对细节",
+        "查看输出目录里的导出文件与 flag 候选",
+        "USB / ICMP / DNS 隧道类题覆盖较好"
+      ],
+      "coreOps": [
+        "pcap-autopilot",
+        "pcap-intel",
+        "pcap-autoflag"
+      ],
+      "advanced": "图形化全量插件与一键报告留在 CTF-NetA。",
+      "site": "github.com/Arinue/CTF-NetA",
+      "bins": [
+        "main.exe"
+      ],
+      "paths": [],
+      "portable": [
+        "流量与取证/CTF-NetA-V2.11.15、/main/main.exe"
+      ]
+    },
+    {
+      "id": "toolsfx",
+      "name": "ToolsFx",
+      "cat": "编码",
+      "role": "CTF 综合工具集",
+      "desc": "CTF 综合工具集（编码、隐写、流量、逆向小工具），自带 JRE，适合对本题结果做二次验证。",
+      "quick": [
+        "运行 ToolsFx.exe，左侧选分类（编码 / 隐写 / 流量等）",
+        "编码类支持批量转换，可用来交叉验证",
+        "带 jre 目录，整个文件夹拷走即可离线运行",
+        "不确定编码时先跑自动识别再手工指定"
+      ],
+      "coreOps": [
+        "one-text",
+        "auto-solve",
+        "pcap-autopilot"
+      ],
+      "advanced": "内置的图形化插件集合留在 ToolsFx。",
+      "site": "github.com/Leon406/ToolsFx",
+      "bins": [
+        "ToolsFx.exe"
+      ],
+      "paths": [],
+      "portable": [
+        "隐写与其他/ToolsFx-1.19.0-withjre-win-x64/ToolsFx.exe"
+      ]
+    },
+    {
+      "id": "suibo",
+      "name": "随波逐流 CTF 编码工具",
+      "cat": "编码",
+      "role": "中文 CTF 编码 / 解密合集",
+      "desc": "中文 CTF 编码解密工具，覆盖大量本土编码与一键解码，适合处理与佛论禅、社会主义核心价值观、颜文字等变体。",
+      "quick": [
+        "粘贴密文 → 选择对应编码或点自动识别解码",
+        "批量解码看哪个结果像明文 / flag",
+        "结果可一键复制或导出，用于继续解码下一层",
+        "本土编码拿不准时用它二次验证"
+      ],
+      "coreOps": [
+        "one-text",
+        "auto-solve",
+        "cn-fancy-identify"
+      ],
+      "advanced": "图形化集成编码集合留在随波逐流。",
+      "site": "hi.pcmoe.net",
+      "bins": [],
+      "paths": [],
+      "portable": [
+        "隐写与其他/[随波逐流]CTF编码工具_V8.0.0_Release_20261114.exe"
+      ]
+    }
+  ]
+}
